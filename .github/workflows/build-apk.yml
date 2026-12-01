@@ -1,0 +1,102 @@
+# 构建安卓 APK，并在「push v* tag」或「手动填写 release_tag」时发布 GitHub Release。
+#
+# 最终免登录直链格式（<OWNER>/<REPO> 换成你自己的 GitHub 用户名与仓库名）：
+#   https://github.com/<OWNER>/<REPO>/releases/latest/download/app-debug.apk
+#
+# 重要：仓库必须设为 Public（公开）才真正免登录；私有仓库的 release 资源下载需要登录/鉴权，
+# 不满足「输入网址就能下」的目标。Release 里 APK 固定命名为 app-debug.apk，
+# 因此 /releases/latest/download/app-debug.apk 是稳定地址，发新版也不会变。
+#
+# 把这条直链填进 autoscroll-server/web/index.html 的 CONFIG.apkUrl，
+# 或把 CONFIG.repo 改成 <OWNER>/<REPO> 让下载页自动通过 GitHub API 解析。
+# 完整上线步骤见 docs/DISTRIBUTION.md。
+
+name: 构建安卓 APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布用的 tag（例如 v1.2.0）；留空则只构建、不发布 Release'
+        required: false
+        default: ''
+        type: string
+  push:
+    branches: [ main, master ]
+    tags:
+      - 'v*'
+
+# gh release create / delete 需要写权限（使用内置 GITHUB_TOKEN，无需额外配置密钥）
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 配置 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 Android SDK Platform 34 与构建工具
+        run: yes | sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: 构建 Debug APK
+        run: chmod +x ./gradlew && ./gradlew assembleDebug --stacktrace
+
+      - name: 计算 SHA-256
+        run: |
+          set -euo pipefail
+          APK_DIR="app/build/outputs/apk/debug"
+          test -f "$APK_DIR/app-debug.apk"
+          cd "$APK_DIR"
+          sha256sum app-debug.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 上传 APK 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: autoscroll-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: 提示（仅构建不发布）
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == ''
+        run: |
+          echo "::notice::未填写 release_tag，本次只构建并上传 Artifact，不发布 Release。"
+          echo "::notice::若要生成免登录直链，请在 Run workflow 时填写 release_tag（例如 v1.2.0），或推送 v* tag。"
+
+      - name: 发布免登录直链（GitHub Releases）
+        # 仅 push tag v* 或 workflow_dispatch 且填写了 release_tag 时执行
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SUMS="app/build/outputs/apk/debug/SHA256SUMS.txt"
+          test -f "$APK"
+          test -f "$SUMS"
+          echo "发布 tag：$RELEASE_TAG"
+          echo "免登录直链：https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+
+          # 处理同名 Release 已存在的情况：删掉旧 Release（保留 tag）后重建，
+          # 避免重复执行时 gh release create 直接失败、latest 仍指向旧包。
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "tag $RELEASE_TAG 的 Release 已存在，删除后重建"
+            gh release delete "$RELEASE_TAG" --yes
+          fi
+
+          gh release create "$RELEASE_TAG" \
+            --title "自动滑动助手 $RELEASE_TAG" \
+            --notes "自动构建产物。app-debug.apk 为固定文件名；免登录直链：https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk。SHA-256 见同目录 SHA256SUMS.txt。" \
+            "$APK" "$SUMS"

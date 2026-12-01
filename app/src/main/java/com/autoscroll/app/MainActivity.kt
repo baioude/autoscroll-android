@@ -1,0 +1,1239 @@
+package com.autoscroll.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.Dialog
+import android.content.ActivityNotFoundException
+import android.graphics.Bitmap
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * 主界面。
+ * 使用传统 View 在代码中构建，不依赖布局 XML，也不依赖 AndroidX。
+ */
+class MainActivity : Activity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var licenseManager: LicenseManager
+    private lateinit var container: LinearLayout
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var foregroundText: TextView? = null
+    private var accessibilityText: TextView? = null
+    private var phaseText: TextView? = null
+    private var scrollReasonText: TextView? = null
+    private var serverStatusText: TextView? = null
+    private var licenseStatusText: TextView? = null
+    private var paymentStatusText: TextView? = null
+    private var refreshRunnable: Runnable? = null
+    private var verifyRunnable: Runnable? = null
+    private var orderPollRunnable: Runnable? = null
+    private var qrDialog: Dialog? = null
+
+    private var deviceId: String = ""
+    private var lastConnection: String = "未连接"
+    private var lastDetail: String = ""
+    private var lastKnownLicensed: Boolean = false
+    private var lastSyncAttemptAt: Long = 0L
+    private var pollStartedAt: Long = 0L
+    private var lastOrderError: String = ""
+    private var paymentStatusValue: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ApiClient.init(this)
+        prefs = Prefs(this)
+        licenseManager = LicenseManager(prefs)
+        val device = DeviceId.resolve(this, prefs)
+        deviceId = device.id
+
+        val scrollView = ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(dp(16), dp(16), dp(16), dp(32))
+        }
+        scrollView.addView(container)
+        setContentView(scrollView)
+
+        requestNotificationPermissionIfNeeded()
+        lastKnownLicensed = licenseManager.isLicensed
+        AutoScrollAccessibilityService.onLicenseChanged(lastKnownLicensed)
+        render()
+        startRefresh()
+        syncLicense()
+        startPeriodicVerify()
+        if (prefs.pendingOrderNo.isNotEmpty()) startOrderPolling(false)
+        if (device.changed) {
+            Toast.makeText(this, "设备标识已变化，请重新连接服务器并激活授权", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 授权状态或无障碍开关可能在外部被修改，返回界面时重新渲染。
+        render()
+        if (System.currentTimeMillis() - lastSyncAttemptAt > RESUME_SYNC_INTERVAL_MS) syncLicense()
+        if (prefs.pendingOrderNo.isNotEmpty() && orderPollRunnable == null) startOrderPolling(false)
+    }
+
+    override fun onDestroy() {
+        refreshRunnable?.let { handler.removeCallbacks(it) }
+        verifyRunnable?.let { handler.removeCallbacks(it) }
+        orderPollRunnable?.let { handler.removeCallbacks(it) }
+        dismissQrDialog()
+        super.onDestroy()
+    }
+
+    /** 根据授权状态重建界面。 */
+    private fun render() {
+        container.removeAllViews()
+        foregroundText = null
+        accessibilityText = null
+        phaseText = null
+        scrollReasonText = null
+        serverStatusText = null
+        licenseStatusText = null
+        paymentStatusText = null
+        addTitle()
+        addServerCard()
+        if (licenseManager.isLicensed) {
+            addLicenseStatusCard()
+        } else {
+            addActivationCard()
+        }
+        // 总开关始终显示，未授权时禁用并给出提示，避免用户误以为开关仍可用。
+        addGlobalCard()
+        if (licenseManager.isLicensed) {
+            addKeywordCard()
+            addTargetsCard()
+            addCustomPackageCard()
+            addPermissionCard()
+        }
+        addPurchaseCard()
+        addFooterCard()
+    }
+
+    /** 标题区域。 */
+    private fun addTitle() {
+        val title = TextView(this).apply {
+            text = "自动滑动助手"
+            textSize = 22f
+            setTextColor(resources.getColor(R.color.text_primary, theme))
+            gravity = Gravity.CENTER
+        }
+        container.addView(title, matchWrap())
+
+        val subtitle = TextView(this).apply {
+            text = "短视频 / 短剧 播完自动切换（服务端授权版）"
+            textSize = 12f
+            gravity = Gravity.CENTER
+        }
+        container.addView(subtitle, matchWrap())
+    }
+
+    /** 服务器地址、离线宽限期与连接状态设置区。 */
+    private fun addServerCard() {
+        val card = card()
+        card.addView(sectionLabel("服务器设置"))
+
+        card.addView(TextView(this).apply {
+            text = "请填写服务端部署地址，格式 https://域名/api；首次使用必须联网注册设备。"
+            textSize = 12f
+        }, matchWrap())
+
+        val urlInput = EditText(this).apply {
+            setText(prefs.apiBaseUrl)
+            hint = "https://example.com/api"
+            singleLine = true
+        }
+        card.addView(urlInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "离线宽限期（小时，1-720，默认 24；超时必须联网重新验证）"
+            textSize = 12f
+        }, matchWrap())
+        val graceInput = EditText(this).apply {
+            setText(prefs.offlineGraceHours.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            singleLine = true
+        }
+        card.addView(graceInput, matchWrap())
+
+        val saveButton = Button(this).apply { text = "保存服务器设置并连接" }
+        saveButton.setOnClickListener {
+            val normalized = normalizeBaseUrl(urlInput.text.toString())
+            if (normalized.isEmpty()) {
+                Toast.makeText(this, "服务器地址格式不正确，请填写 https://域名/api", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val hours = graceInput.text.toString().toIntOrNull() ?: 24
+            val safeHours = hours.coerceIn(1, 720)
+            val baseChanged = prefs.apiBaseUrl != normalized
+            prefs.apiBaseUrl = normalized
+            prefs.offlineGraceHours = safeHours
+            if (baseChanged) {
+                licenseManager.clearLocal()
+                prefs.masterEnabled = false
+                lastKnownLicensed = false
+                AutoScrollAccessibilityService.stopCallback?.invoke()
+                AutoScrollAccessibilityService.onLicenseChanged(false)
+                render()
+            }
+            Toast.makeText(this, "服务器设置已保存", Toast.LENGTH_SHORT).show()
+            syncLicense()
+        }
+        card.addView(saveButton, matchWrap())
+
+        serverStatusText = TextView(this).apply {
+            text = connectionSummary()
+            textSize = 12f
+        }
+        card.addView(serverStatusText, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "设备标识：$deviceId"
+            textSize = 11f
+        }, matchWrap())
+
+        val retryButton = Button(this).apply { text = "重新连接服务器（重试注册）" }
+        retryButton.setOnClickListener {
+            if (!ApiClient.isConfigured()) {
+                Toast.makeText(this, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
+            } else {
+                syncLicense()
+            }
+        }
+        card.addView(retryButton, matchWrap())
+
+        val refreshButton = Button(this).apply { text = "立即刷新授权" }
+        refreshButton.setOnClickListener {
+            licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
+        }
+        card.addView(refreshButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 未授权时的激活区，激活码由服务端校验。 */
+    private fun addActivationCard() {
+        val card = card()
+        card.addView(sectionLabel("激活授权"))
+
+        card.addView(TextView(this).apply {
+            text = "收费档位：周卡 0.5 元（7 天） / 月卡 1.5 元（30 天） / 年卡 10 元（365 天）"
+            textSize = 14f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "请输入服务端激活码，或在下方购买套餐。旧版离线码不再由本机放行，需由服务端导入后兑换。"
+            textSize = 12f
+        }, matchWrap())
+
+        val input = EditText(this).apply {
+            hint = "请输入激活码，例如 AS-M-20261231-XXXXXX"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            singleLine = true
+        }
+        card.addView(input, matchWrap())
+
+        val redeemButton = Button(this).apply { text = "兑换激活码" }
+        redeemButton.setOnClickListener {
+            val code = input.text.toString().trim()
+            if (code.isEmpty()) {
+                Toast.makeText(this, "请输入激活码", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            redeemButton.isEnabled = false
+            licenseManager.redeem(deviceId, code) { result ->
+                redeemButton.isEnabled = true
+                Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                if (result.success) {
+                    lastKnownLicensed = true
+                    render()
+                }
+            }
+        }
+        card.addView(redeemButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 已激活状态下的授权信息卡片。 */
+    private fun addLicenseStatusCard() {
+        val card = card()
+        card.addView(sectionLabel("授权状态"))
+        licenseStatusText = TextView(this).apply {
+            text = licenseSummary()
+            textSize = 14f
+        }
+        card.addView(licenseStatusText, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = connectionSummary()
+            textSize = 12f
+        }, matchWrap())
+
+        val changeButton = Button(this).apply { text = "解除本机授权" }
+        changeButton.setOnClickListener {
+            licenseManager.clearLocal()
+            prefs.masterEnabled = false
+            lastKnownLicensed = false
+            AutoScrollAccessibilityService.stopCallback?.invoke()
+            AutoScrollAccessibilityService.onLicenseChanged(false)
+            Toast.makeText(this, "本机授权已清除，可重新兑换或购买", Toast.LENGTH_SHORT).show()
+            render()
+            syncLicense()
+        }
+        card.addView(changeButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 购买区：三个档位、支付渠道、订单状态查询。 */
+    private fun addPurchaseCard() {
+        val card = card()
+        card.addView(sectionLabel("购买授权"))
+        card.addView(TextView(this).apply {
+            text = "选择档位与支付渠道后创建订单，浏览器打开支付链接完成付款。"
+            textSize = 12f
+        }, matchWrap())
+
+        val channelGroup = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val wechat = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "微信支付"
+            isChecked = true
+        }
+        val alipay = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "支付宝"
+        }
+        channelGroup.addView(wechat)
+        channelGroup.addView(alipay)
+        card.addView(channelGroup, matchWrap())
+
+        val plansRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val weekButton = Button(this).apply { text = "周卡\n0.5 元" }
+        val monthButton = Button(this).apply { text = "月卡\n1.5 元" }
+        val yearButton = Button(this).apply { text = "年卡\n10 元" }
+        for (button in listOf(weekButton, monthButton, yearButton)) {
+            plansRow.addView(
+                button,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        card.addView(plansRow, matchWrap())
+
+        weekButton.setOnClickListener {
+            startPayment("W", channelGroup, alipay, weekButton)
+        }
+        monthButton.setOnClickListener {
+            startPayment("M", channelGroup, alipay, monthButton)
+        }
+        yearButton.setOnClickListener {
+            startPayment("Y", channelGroup, alipay, yearButton)
+        }
+
+        paymentStatusText = TextView(this).apply {
+            text = paymentStatusValue.ifEmpty { defaultPaymentStatus() }
+            textSize = 12f
+        }
+        card.addView(paymentStatusText, matchWrap())
+
+        val queryButton = Button(this).apply { text = "我已完成支付，立即查询" }
+        queryButton.setOnClickListener {
+            if (prefs.pendingOrderNo.isEmpty()) {
+                Toast.makeText(this, "请先选择档位创建订单", Toast.LENGTH_SHORT).show()
+            } else {
+                queryOrderStatus()
+            }
+        }
+        card.addView(queryButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 创建订单、下载并显示二维码，同时开始轮询。 */
+    private fun startPayment(
+        plan: String,
+        channelGroup: RadioGroup,
+        alipay: RadioButton,
+        paymentButton: Button
+    ) {
+        if (!ApiClient.isConfigured()) {
+            Toast.makeText(this, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val channel = if (channelGroup.checkedRadioButtonId == alipay.id) "alipay" else "wechat"
+        paymentButton.isEnabled = false
+        ApiClient.createOrderAsync(deviceId, plan, channel, object : ApiCallback<OrderResult> {
+            override fun onSuccess(result: OrderResult) {
+                paymentButton.isEnabled = true
+                if (result.orderNo.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "服务器未返回订单号，请稍后重试", Toast.LENGTH_LONG).show()
+                    return
+                }
+                prefs.pendingOrderNo = result.orderNo
+                prefs.pendingOrderExpireAt = result.expireAt
+                lastOrderError = ""
+                setPaymentStatus("订单 ${result.orderNo} 已创建，请用微信或支付宝扫一扫付款")
+                startOrderPolling(true)
+                ApiClient.fetchQrCodeAsync(deviceId, result.orderNo, object : ApiCallback<Bitmap> {
+                    override fun onSuccess(bitmap: Bitmap) {
+                        if (!isFinishing) {
+                            showQrCodeDialog(channel, result.orderNo, bitmap, result.payUrl, result.qrCode)
+                        }
+                    }
+
+                    override fun onError(code: Int, message: String) {
+                        val text = when (code) {
+                            ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
+                            ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
+                            ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+                            else -> message
+                        }
+                        Toast.makeText(
+                            this@MainActivity,
+                            "二维码获取失败：$text，可使用浏览器打开支付链接",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        val orderUnavailable = code == ApiClient.CODE_ORDER_MISSING ||
+                            code == ApiClient.CODE_NOT_PAID
+                        if (orderUnavailable) handleOrderUnavailable(code)
+                        if (!isFinishing && !orderUnavailable) {
+                            showQrCodeDialog(
+                                channel, result.orderNo, null, result.payUrl, result.qrCode, text
+                            )
+                        }
+                        if (code == ApiClient.CODE_TOKEN_INVALID) {
+                            licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
+                        }
+                    }
+                })
+            }
+
+            override fun onError(code: Int, message: String) {
+                paymentButton.isEnabled = true
+                val text = when (code) {
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+                    ApiClient.CODE_SERVER -> "服务器错误，请稍后重试"
+                    else -> message
+                }
+                Toast.makeText(this@MainActivity, "创建订单失败：$text", Toast.LENGTH_LONG).show()
+                setPaymentStatus("创建订单失败：$text")
+            }
+        })
+    }
+
+    /** 每 3 秒查询订单状态，最长 5 分钟；支付成功后刷新授权并停止轮询。 */
+    private fun startOrderPolling(restart: Boolean) {
+        if (prefs.pendingOrderNo.isEmpty()) return
+        if (restart || pollStartedAt <= 0L) pollStartedAt = System.currentTimeMillis()
+        orderPollRunnable?.let { handler.removeCallbacks(it) }
+
+        val runnable = object : Runnable {
+            override fun run() {
+                if (isFinishing || prefs.pendingOrderNo.isEmpty()) {
+                    stopOrderPolling()
+                    return
+                }
+                if (System.currentTimeMillis() - pollStartedAt >= POLL_MAX_MS) {
+                    stopOrderPolling()
+                    setPaymentStatus("订单查询已超时，请点击“我已完成支付，立即查询”")
+                    Toast.makeText(this@MainActivity, "订单查询已超时，请手动查询", Toast.LENGTH_LONG).show()
+                    return
+                }
+                queryOrderStatus()
+                if (orderPollRunnable === this && !isFinishing) {
+                    handler.postDelayed(this, POLL_INTERVAL_MS)
+                }
+            }
+        }
+        orderPollRunnable = runnable
+        handler.post(runnable)
+    }
+
+    /** 停止订单轮询并清理回调。 */
+    private fun stopOrderPolling() {
+        orderPollRunnable?.let { handler.removeCallbacks(it) }
+        orderPollRunnable = null
+        pollStartedAt = 0L
+    }
+
+    /**
+     * 在应用内展示订单二维码。
+     * bitmap 为空时展示获取失败的中文提示，并提供浏览器打开兜底入口。
+     */
+    private fun showQrCodeDialog(
+        channel: String,
+        orderNo: String,
+        bitmap: Bitmap?,
+        payUrl: String,
+        qrCode: String,
+        errorText: String = ""
+    ) {
+        dismissQrDialog()
+        val dialog = Dialog(this)
+        dialog.setTitle("订单 $orderNo")
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+
+        if (bitmap != null) {
+            val image = ImageView(this).apply {
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(bitmap)
+            }
+            root.addView(
+                image,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(280)
+                ).apply { bottomMargin = dp(12) }
+            )
+            root.addView(TextView(this).apply {
+                text = if (channel == "alipay") {
+                    "请用支付宝扫一扫扫描二维码完成支付"
+                } else {
+                    "请用微信扫一扫扫描二维码完成支付"
+                }
+                textSize = 14f
+            }, matchWrap())
+        } else {
+            root.addView(TextView(this).apply {
+                text = "二维码获取失败：${errorText.ifEmpty { "请稍后重试" }}"
+                textSize = 14f
+            }, matchWrap())
+        }
+
+        val queryButton = Button(this).apply { text = "我已完成支付，立即查询" }
+        queryButton.setOnClickListener { queryOrderStatus() }
+        root.addView(queryButton, matchWrap())
+
+        val browserButton = Button(this).apply { text = "在浏览器中打开" }
+        browserButton.setOnClickListener {
+            val target = payUrl.ifEmpty { qrCode }
+            if (target.isEmpty()) {
+                Toast.makeText(this, "服务器未返回支付链接，请联系管理员", Toast.LENGTH_LONG).show()
+            } else {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                } catch (e: ActivityNotFoundException) {
+                    Toast.makeText(this, "未找到浏览器，请安装浏览器后重试", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        root.addView(browserButton, matchWrap())
+
+        val closeButton = Button(this).apply { text = "关闭" }
+        closeButton.setOnClickListener { dialog.dismiss() }
+        root.addView(closeButton, matchWrap())
+
+        dialog.setContentView(root)
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.85).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.setOnDismissListener { qrDialog = null }
+        qrDialog = dialog
+        dialog.show()
+    }
+
+    /** 关闭二维码对话框，支付完成或订单关闭时调用。 */
+    private fun dismissQrDialog() {
+        qrDialog?.dismiss()
+        qrDialog = null
+    }
+
+    /** 订单不存在（1005）或已支付/关闭/过期（1006）时停止轮询并提示重新下单。 */
+    private fun handleOrderUnavailable(code: Int) {
+        if (code != ApiClient.CODE_ORDER_MISSING && code != ApiClient.CODE_NOT_PAID) return
+        prefs.pendingOrderNo = ""
+        prefs.pendingOrderExpireAt = 0L
+        stopOrderPolling()
+        dismissQrDialog()
+        setPaymentStatus("订单已不可用，请重新选择档位下单")
+    }
+
+    /** 查询一次订单状态，由轮询定时器和手动按钮共用。 */
+    private fun queryOrderStatus() {
+        val orderNo = prefs.pendingOrderNo
+        if (orderNo.isEmpty()) return
+        ApiClient.orderStatusAsync(deviceId, orderNo, object : ApiCallback<OrderStatusResult> {
+            override fun onSuccess(result: OrderStatusResult) {
+                lastOrderError = ""
+                when (result.status) {
+                    "paid" -> {
+                        result.license?.let { licenseManager.applyOrderLicense(it) }
+                        prefs.pendingOrderNo = ""
+                        prefs.pendingOrderExpireAt = 0L
+                        stopOrderPolling()
+                        dismissQrDialog()
+                        setPaymentStatus("支付成功，授权已生效")
+                        lastKnownLicensed = licenseManager.isLicensed
+                        render()
+                        Toast.makeText(this@MainActivity, "支付成功，授权已生效", Toast.LENGTH_LONG).show()
+                        syncLicense()
+                    }
+                    "closed" -> {
+                        prefs.pendingOrderNo = ""
+                        prefs.pendingOrderExpireAt = 0L
+                        stopOrderPolling()
+                        dismissQrDialog()
+                        setPaymentStatus("订单已关闭，请重新选择档位下单")
+                        Toast.makeText(this@MainActivity, "订单已关闭，请重新下单", Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        setPaymentStatus("订单 $orderNo 待支付，请用微信或支付宝扫一扫二维码完成付款")
+                    }
+                }
+            }
+
+            override fun onError(code: Int, message: String) {
+                val text = when (code) {
+                    ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
+                    ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，正在重新连接服务器"
+                    else -> "订单查询失败：$message"
+                }
+                if (text != lastOrderError) {
+                    lastOrderError = text
+                    setPaymentStatus(text)
+                }
+                handleOrderUnavailable(code)
+                if (code == ApiClient.CODE_TOKEN_INVALID) {
+                    licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
+                }
+            }
+        })
+    }
+
+    /** 启动、回到界面时执行注册/登录同步。 */
+    private fun syncLicense() {
+        lastSyncAttemptAt = System.currentTimeMillis()
+        lastConnection = "正在连接"
+        lastDetail = "正在与服务器同步授权状态..."
+        serverStatusText?.text = connectionSummary()
+        licenseManager.bootstrap(deviceId) { state -> handleLicenseState(state, false) }
+    }
+
+    /** 每 30 分钟主动 verify 一次，防止缓存授权长期离线使用。 */
+    private fun startPeriodicVerify() {
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!isFinishing) {
+                    licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
+                }
+                handler.postDelayed(this, VERIFY_INTERVAL_MS)
+            }
+        }
+        verifyRunnable = runnable
+        handler.postDelayed(runnable, VERIFY_INTERVAL_MS)
+    }
+
+    /** 统一处理授权状态回调，只在授权状态变化时重建界面。 */
+    private fun handleLicenseState(state: LicenseState, forceRender: Boolean) {
+        val licensedBefore = lastKnownLicensed
+        lastConnection = state.connection
+        lastDetail = state.detail
+        if (!state.licensed) {
+            // 授权到期或被撤销时立即关闭总开关，并主动停掉无障碍服务中的引擎。
+            prefs.masterEnabled = false
+            AutoScrollAccessibilityService.stopCallback?.invoke()
+        }
+        AutoScrollAccessibilityService.onLicenseChanged(state.licensed)
+        lastKnownLicensed = state.licensed
+        if (forceRender || state.licensed != licensedBefore) {
+            render()
+        } else {
+            serverStatusText?.text = connectionSummary()
+            licenseStatusText?.text = licenseSummary()
+        }
+    }
+
+    /** 更新支付状态并记住文本，界面重建后仍可恢复显示。 */
+    private fun setPaymentStatus(value: String) {
+        paymentStatusValue = value
+        paymentStatusText?.text = value
+    }
+
+    private fun defaultPaymentStatus(): String {
+        return if (prefs.pendingOrderNo.isEmpty()) {
+            "当前没有待支付订单"
+        } else {
+            "待查询订单：${prefs.pendingOrderNo}"
+        }
+    }
+
+    private fun connectionSummary(): String {
+        val detail = lastDetail.ifEmpty { licenseManager.statusDetail() }
+        return "服务器连接：$lastConnection；$detail"
+    }
+
+    private fun licenseSummary(): String {
+        val info = licenseManager.currentInfo() ?: return "当前档位：-；到期时间：-；来源：-"
+        return "当前档位：${info.typeLabel}\n到期时间：${info.expireDate}\n授权来源：${licenseManager.sourceLabel()}"
+    }
+
+    /** 规范化服务器地址，只接受带协议的 http(s) URL，尾部斜杠统一去掉。 */
+    private fun normalizeBaseUrl(raw: String): String {
+        val value = raw.trim().trimEnd('/')
+        if (value.isEmpty()) return ""
+        if (!value.startsWith("https://", ignoreCase = true) &&
+            !value.startsWith("http://", ignoreCase = true)
+        ) {
+            return ""
+        }
+        val rest = value.substringAfter("://")
+        val host = rest.substringBefore('/')
+        if (host.isEmpty() || host.contains(' ')) return ""
+        return value
+    }
+
+    /** 总开关与全局模式单选。 */
+    private fun addGlobalCard() {
+        val card = card()
+        card.addView(sectionLabel("总开关与模式"))
+
+        val licensed = licenseManager.isLicensed
+        val master = Switch(this).apply {
+            text = "启用自动滑动"
+            isChecked = prefs.masterEnabled && licensed
+            isEnabled = licensed
+        }
+        if (!licensed) {
+            card.addView(TextView(this).apply {
+                text = "请先兑换激活码或购买套餐，总开关已禁用"
+                textSize = 12f
+            }, matchWrap())
+        }
+        master.setOnCheckedChangeListener { _, checked ->
+            if (checked && !licenseManager.isLicensed) {
+                master.isChecked = false
+                Toast.makeText(this, "授权无效，请先激活或购买套餐", Toast.LENGTH_LONG).show()
+                return@setOnCheckedChangeListener
+            }
+            prefs.masterEnabled = checked
+            AutoScrollAccessibilityService.onLicenseChanged(checked)
+            if (checked) ForegroundController.ensureStarted(this)
+        }
+        card.addView(master, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "全局默认模式（每个目标 App 可单独覆盖）"
+            textSize = 13f
+        }, matchWrap())
+
+        val group = RadioGroup(this).apply { orientation = LinearLayout.VERTICAL }
+        val timed = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "定时滑动（按秒数上滑，适合普通短视频）"
+            textSize = 13f
+        }
+        val smart = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "智能识别（命中播放结束关键词时上滑）"
+            textSize = 13f
+        }
+        val drama = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "短剧广告（推荐：看完广告自动翻下一集）"
+            textSize = 13f
+        }
+        group.addView(timed)
+        group.addView(smart)
+        group.addView(drama)
+        group.check(
+            when (prefs.currentMode) {
+                AppTargets.MODE_SMART -> smart.id
+                AppTargets.MODE_DRAMA -> drama.id
+                else -> timed.id
+            }
+        )
+        group.setOnCheckedChangeListener { _, checkedId ->
+            prefs.currentMode = when (checkedId) {
+                smart.id -> AppTargets.MODE_SMART
+                drama.id -> AppTargets.MODE_DRAMA
+                else -> AppTargets.MODE_TIMED
+            }
+            prefs.dramaPhaseLabel = "模式已切换，等待识别"
+        }
+        card.addView(group, matchWrap())
+        card.addView(TextView(this).apply {
+            text = "短剧广告模式流程：正片进度条走到最后 → 广告倒计时期间等待 → " +
+                "出现「上滑继续看下一集」时自动上滑。正片与广告期间不会滑动。"
+            textSize = 12f
+        }, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 识别关键词编辑区：定时/智能模式一组，短剧广告模式一组。 */
+    private fun addKeywordCard() {
+        val card = card()
+        card.addView(sectionLabel("识别关键词（逗号分隔）"))
+
+        card.addView(TextView(this).apply {
+            text = "以下两项供「定时滑动 / 智能识别」模式使用"
+            textSize = 12f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "广告关键词：命中时不滑动。单字关键词仅作为辅助线索。"
+            textSize = 12f
+        }, matchWrap())
+        val adInput = EditText(this).apply {
+            setText(prefs.adKeywords)
+            textSize = 14f
+        }
+        card.addView(adInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "播放结束关键词：命中时滑动一次。"
+            textSize = 12f
+        }, matchWrap())
+        val endInput = EditText(this).apply {
+            setText(prefs.endKeywords)
+            textSize = 14f
+        }
+        card.addView(endInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "智能模式兜底超时（秒，最小 10）"
+            textSize = 12f
+        }, matchWrap())
+        val waitInput = EditText(this).apply {
+            setText(prefs.smartMaxWaitSeconds.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        card.addView(waitInput, matchWrap())
+
+        card.addView(sectionLabel("短剧广告模式（推荐）"))
+        card.addView(TextView(this).apply {
+            text = "按实际界面文字填写。三态流程：倒计时 → 等待 → 出现可上滑提示才滑动。" +
+                "若目标 App 文案不同，只改下面三项即可，无需改代码。"
+            textSize = 12f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "可上滑关键词（命中即自动上滑，例如「上滑继续看下一集」）"
+            textSize = 12f
+        }, matchWrap())
+        val readyInput = EditText(this).apply {
+            setText(prefs.readyKeywords)
+            textSize = 14f
+        }
+        card.addView(readyInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "倒计时 / 广告中关键词（命中时绝不滑动，例如「1秒后进入广告」「7 秒后可继续看下一集」）"
+            textSize = 12f
+        }, matchWrap())
+        val adWaitInput = EditText(this).apply {
+            setText(prefs.adWaitKeywords)
+            textSize = 14f
+        }
+        card.addView(adWaitInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "排除词（常驻按钮文字，判定前剔除，例如「免广告」）"
+            textSize = 12f
+        }, matchWrap())
+        val excludeInput = EditText(this).apply {
+            setText(prefs.excludeKeywords)
+            textSize = 14f
+        }
+        card.addView(excludeInput, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "广告等待超时兜底（秒，最小 30；超时未出现可上滑提示才补滑一次）"
+            textSize = 12f
+        }, matchWrap())
+        val adTimeoutInput = EditText(this).apply {
+            setText(prefs.adWaitTimeoutSeconds.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        card.addView(adTimeoutInput, matchWrap())
+
+        val progressSwitch = Switch(this).apply {
+            text = "检测播放进度条走到最后（作为进入广告等待态的辅助信号）"
+            isChecked = prefs.progressDetectEnabled
+            textSize = 13f
+        }
+        card.addView(progressSwitch, matchWrap())
+
+        val saveButton = Button(this).apply { text = "保存全部关键词设置" }
+        saveButton.setOnClickListener {
+            prefs.adKeywords = adInput.text.toString()
+            prefs.endKeywords = endInput.text.toString()
+            prefs.readyKeywords = readyInput.text.toString()
+            prefs.adWaitKeywords = adWaitInput.text.toString()
+            prefs.excludeKeywords = excludeInput.text.toString()
+            prefs.smartMaxWaitSeconds =
+                (waitInput.text.toString().toIntOrNull() ?: 90).coerceAtLeast(10)
+            prefs.adWaitTimeoutSeconds =
+                (adTimeoutInput.text.toString().toIntOrNull() ?: 180).coerceAtLeast(30)
+            prefs.progressDetectEnabled = progressSwitch.isChecked
+            prefs.dramaPhaseLabel = "关键词已更新，等待识别"
+            Toast.makeText(this, "已保存，返回短剧界面即可生效", Toast.LENGTH_SHORT).show()
+        }
+        card.addView(saveButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 预置目标与自定义目标列表。 */
+    private fun addTargetsCard() {
+        val card = card()
+        card.addView(sectionLabel("目标应用配置"))
+
+        val targets = LinkedHashMap<String, TargetApp>()
+        for (target in AppTargets.PRESET_TARGETS) {
+            targets[target.packageName] = target
+        }
+        for (packageName in prefs.getCustomPackages().sorted()) {
+            targets[packageName] = TargetApp(packageName, packageName, 15, "自定义包名")
+        }
+        for (target in targets.values) {
+            card.addView(buildTargetRow(target), matchWrap())
+        }
+        container.addView(card, matchWrap())
+    }
+
+    /** 构造单个目标应用配置行。 */
+    private fun buildTargetRow(target: TargetApp): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(resources.getColor(R.color.card_background, theme))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+
+        val config = prefs.getTargetConfig(target.packageName)
+        row.addView(TextView(this).apply {
+            text = "${target.name}（${target.packageName}）"
+            textSize = 14f
+        }, matchWrap())
+        if (target.note.isNotEmpty()) {
+            row.addView(TextView(this).apply {
+                text = target.note
+                textSize = 11f
+            }, matchWrap())
+        }
+
+        val enabledSwitch = Switch(this).apply {
+            text = "启用该应用"
+            isChecked = config.enabled
+        }
+        val saveButton = Button(this).apply { text = "保存" }
+
+        val horizontal = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        horizontal.addView(
+            enabledSwitch,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        horizontal.addView(
+            saveButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        row.addView(horizontal, matchWrap())
+
+        row.addView(TextView(this).apply {
+            text = "间隔秒数（定时模式生效）"
+            textSize = 11f
+        }, matchWrap())
+        val intervalInput = EditText(this).apply {
+            setText(config.intervalSeconds.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "间隔秒数"
+        }
+        row.addView(intervalInput, matchWrap())
+
+        row.addView(TextView(this).apply {
+            text = "模式覆盖"
+            textSize = 11f
+        }, matchWrap())
+        val modes = arrayOf("跟随全局", "定时滑动", "智能识别", "短剧广告")
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, modes)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val spinner = Spinner(this).apply {
+            this.adapter = adapter
+            setSelection(
+                when (config.mode) {
+                    AppTargets.MODE_TIMED -> 1
+                    AppTargets.MODE_SMART -> 2
+                    AppTargets.MODE_DRAMA -> 3
+                    else -> 0
+                }
+            )
+        }
+        row.addView(spinner, matchWrap())
+
+        saveButton.setOnClickListener {
+            val seconds = intervalInput.text.toString().toIntOrNull()
+                ?: target.defaultIntervalSeconds
+            val mode = when (spinner.selectedItemPosition) {
+                1 -> AppTargets.MODE_TIMED
+                2 -> AppTargets.MODE_SMART
+                3 -> AppTargets.MODE_DRAMA
+                else -> AppTargets.MODE_FOLLOW
+            }
+            prefs.setTargetConfig(
+                TargetConfig(target.packageName, enabledSwitch.isChecked, seconds.coerceAtLeast(3), mode)
+            )
+            Toast.makeText(this, "已保存 ${target.name}", Toast.LENGTH_SHORT).show()
+        }
+
+        // 自定义项的名称与包名相同，据此显示删除按钮。
+        if (target.name == target.packageName) {
+            val deleteButton = Button(this).apply { text = "删除自定义项" }
+            deleteButton.setOnClickListener {
+                prefs.removeCustomPackage(target.packageName)
+                render()
+            }
+            row.addView(deleteButton, matchWrap())
+        }
+        return row
+    }
+
+    /** 自定义包名添加区。 */
+    private fun addCustomPackageCard() {
+        val card = card()
+        card.addView(sectionLabel("添加自定义包名"))
+        card.addView(TextView(this).apply {
+            text = "短剧类 App 包名众多，可通过 adb 或应用详情查看包名后在此添加。"
+            textSize = 12f
+        }, matchWrap())
+
+        val input = EditText(this).apply {
+            hint = "例如 com.example.drama"
+            singleLine = true
+        }
+        card.addView(input, matchWrap())
+
+        val addButton = Button(this).apply { text = "添加" }
+        addButton.setOnClickListener {
+            val packageName = input.text.toString().trim()
+            if (!packageName.matches(Regex("[A-Za-z0-9_.]+")) || packageName.length < 4) {
+                Toast.makeText(this, "包名格式不正确", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            prefs.addCustomPackage(packageName)
+            render()
+        }
+        card.addView(addButton, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 权限跳转与常驻/悬浮控制区。 */
+    private fun addPermissionCard() {
+        val card = card()
+        card.addView(sectionLabel("权限与常驻控制"))
+
+        val accessibilityButton = Button(this).apply { text = "打开无障碍设置" }
+        accessibilityButton.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        card.addView(accessibilityButton, matchWrap())
+
+        val overlayPermissionButton = Button(this).apply { text = "开启悬浮窗权限" }
+        overlayPermissionButton.setOnClickListener {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        }
+        card.addView(overlayPermissionButton, matchWrap())
+
+        val overlayButton = Button(this).apply {
+            text = if (OverlayController.isShowing()) "隐藏悬浮按钮" else "显示悬浮按钮"
+        }
+        overlayButton.setOnClickListener {
+            if (OverlayController.isShowing()) {
+                OverlayController.hide(this)
+            } else {
+                OverlayController.show(this)
+            }
+            overlayButton.text = if (OverlayController.isShowing()) "隐藏悬浮按钮" else "显示悬浮按钮"
+        }
+        card.addView(overlayButton, matchWrap())
+
+        val startForegroundButton = Button(this).apply { text = "启动常驻通知" }
+        startForegroundButton.setOnClickListener {
+            ForegroundController.ensureStarted(this)
+        }
+        card.addView(startForegroundButton, matchWrap())
+
+        val stopForegroundButton = Button(this).apply { text = "停止常驻通知" }
+        stopForegroundButton.setOnClickListener {
+            ForegroundController.stop(this)
+        }
+        card.addView(stopForegroundButton, matchWrap())
+
+        val pauseButton = Button(this).apply {
+            text = if (prefs.paused) "继续滑动" else "暂停滑动"
+        }
+        pauseButton.setOnClickListener {
+            prefs.paused = !prefs.paused
+            pauseButton.text = if (prefs.paused) "继续滑动" else "暂停滑动"
+        }
+        card.addView(pauseButton, matchWrap())
+
+        container.addView(card, matchWrap())
+    }
+
+    /** 底部调试信息与免责声明。 */
+    private fun addFooterCard() {
+        val card = card()
+        foregroundText = TextView(this).apply {
+            text = "当前前台包名：${prefs.foregroundPackage.ifEmpty { "-" }}"
+            textSize = 12f
+        }
+        card.addView(foregroundText, matchWrap())
+
+        accessibilityText = TextView(this).apply {
+            text = "无障碍服务状态：${if (isAccessibilityEnabled()) "已开启" else "未开启"}"
+            textSize = 12f
+        }
+        card.addView(accessibilityText, matchWrap())
+
+        phaseText = TextView(this).apply {
+            text = "当前识别状态：${prefs.dramaPhaseLabel}"
+            textSize = 12f
+        }
+        card.addView(phaseText, matchWrap())
+
+        scrollReasonText = TextView(this).apply {
+            text = "最近一次滑动：${prefs.lastScrollReason}"
+            textSize = 12f
+        }
+        card.addView(scrollReasonText, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "停在短剧界面时，可对照「当前识别状态」判断为何没滑动。"
+            textSize = 11f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "版本 1.2.0（短剧广告模式）"
+            textSize = 11f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "使用风险由用户自行承担，请遵守各平台用户协议。"
+            textSize = 11f
+        }, matchWrap())
+        container.addView(card, matchWrap())
+    }
+
+    /** 每秒刷新前台包名与无障碍开关状态，便于用户排查。 */
+    private fun startRefresh() {
+        val runnable = object : Runnable {
+            override fun run() {
+                foregroundText?.text =
+                    "当前前台包名：${prefs.foregroundPackage.ifEmpty { "-" }}"
+                accessibilityText?.text =
+                    "无障碍服务状态：${if (isAccessibilityEnabled()) "已开启" else "未开启"}"
+                phaseText?.text = "当前识别状态：${prefs.dramaPhaseLabel}"
+                scrollReasonText?.text = "最近一次滑动：${prefs.lastScrollReason}"
+                handler.postDelayed(this, REFRESH_INTERVAL_MS)
+            }
+        }
+        refreshRunnable = runnable
+        handler.postDelayed(runnable, REFRESH_INTERVAL_MS)
+    }
+
+    /** 检测本应用的无障碍服务是否在系统开启列表中。 */
+    private fun isAccessibilityEnabled(): Boolean {
+        return try {
+            val enabled = Settings.Secure.getInt(
+                contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            )
+            if (enabled == 0) return false
+            val services = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            val component = "$packageName/${AutoScrollAccessibilityService::class.java.name}"
+            services.split(':').any { it.equals(component, ignoreCase = true) }
+        } catch (e: Settings.SettingNotFoundException) {
+            false
+        }
+    }
+
+    /** Android 13 及以上申请通知权限，否则常驻通知不会显示。 */
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATION
+            )
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun matchWrap(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = dp(8) }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(resources.getColor(R.color.card_background, theme))
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+    }
+
+    private fun sectionLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 16f
+        setTextColor(resources.getColor(R.color.primary, theme))
+    }
+
+    companion object {
+        private const val REFRESH_INTERVAL_MS = 1000L
+        private const val REQUEST_NOTIFICATION = 1001
+        private const val VERIFY_INTERVAL_MS = 30L * 60L * 1000L
+        private const val RESUME_SYNC_INTERVAL_MS = 60L * 1000L
+        private const val POLL_INTERVAL_MS = 3000L
+        private const val POLL_MAX_MS = 5L * 60L * 1000L
+    }
+}

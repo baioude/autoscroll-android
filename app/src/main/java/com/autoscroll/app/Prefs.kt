@@ -1,0 +1,283 @@
+package com.autoscroll.app
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/**
+ * 使用 SharedPreferences 集中保存全部本地配置。
+ * 所有读写都通过属性完成，避免键值字符串散落在各个界面中。
+ */
+class Prefs(context: Context) {
+    private val sp: SharedPreferences = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** 当前保存的历史离线授权码，仅用于兼容旧数据展示，不再作为授权依据。 */
+    var licenseCode: String
+        get() = sp.getString(KEY_LICENSE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LICENSE, value).apply()
+
+    /** 历史离线授权到期时间（毫秒时间戳），保留字段避免破坏旧数据。 */
+    var licenseExpireMillis: Long
+        get() = sp.getLong(KEY_LICENSE_EXPIRE, 0L)
+        set(value) = sp.edit().putLong(KEY_LICENSE_EXPIRE, value).apply()
+
+    /** 服务端接口根地址，例如 https://example.com/api，默认留空提示必填。 */
+    var apiBaseUrl: String
+        get() = sp.getString(KEY_API_BASE_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_API_BASE_URL, value).apply()
+
+    /** 服务端签发的 Bearer token，不打印到日志。 */
+    var deviceToken: String
+        get() = sp.getString(KEY_DEVICE_TOKEN, "") ?: ""
+        set(value) = sp.edit().putString(KEY_DEVICE_TOKEN, value).apply()
+
+    /** 绑定授权用的稳定设备 ID。 */
+    var deviceId: String
+        get() = sp.getString(KEY_DEVICE_ID, "") ?: ""
+        set(value) = sp.edit().putString(KEY_DEVICE_ID, value).apply()
+
+    /** 设备 ID 不可用时使用的应用内持久化随机 UUID。 */
+    var installationId: String
+        get() = sp.getString(KEY_INSTALLATION_ID, "") ?: ""
+        set(value) = sp.edit().putString(KEY_INSTALLATION_ID, value).apply()
+
+    /** 最近一次服务端返回的 server_time（秒）。 */
+    var lastServerTime: Long
+        get() = sp.getLong(KEY_LAST_SERVER_TIME, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_SERVER_TIME, value).apply()
+
+    /** 最近一次成功同步的本机毫秒时间戳，用于估算离线期间的服务端时间。 */
+    var lastSyncWallTime: Long
+        get() = sp.getLong(KEY_LAST_SYNC_WALL, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_SYNC_WALL, value).apply()
+
+    /** 缓存的服务端 license 对象 JSON 原文。 */
+    var cachedLicenseJson: String
+        get() = sp.getString(KEY_CACHED_LICENSE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_CACHED_LICENSE, value).apply()
+
+    /** 授权来源：activate 表示激活码，pay 表示在线支付。 */
+    var licenseSource: String
+        get() = sp.getString(KEY_LICENSE_SOURCE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LICENSE_SOURCE, value).apply()
+
+    /** 离线宽限期截止时间（毫秒），到期后必须联网重新验证。 */
+    var offlineGraceUntil: Long
+        get() = sp.getLong(KEY_OFFLINE_GRACE_UNTIL, 0L)
+        set(value) = sp.edit().putLong(KEY_OFFLINE_GRACE_UNTIL, value).apply()
+
+    /** 离线宽限小时数，默认 24，界面可配置。 */
+    var offlineGraceHours: Int
+        get() = sp.getInt(KEY_OFFLINE_GRACE_HOURS, 24)
+        set(value) = sp.edit().putInt(KEY_OFFLINE_GRACE_HOURS, value).apply()
+
+    /** 正在轮询的订单号，空字符串表示没有待支付订单。 */
+    var pendingOrderNo: String
+        get() = sp.getString(KEY_PENDING_ORDER, "") ?: ""
+        set(value) = sp.edit().putString(KEY_PENDING_ORDER, value).apply()
+
+    /** 待支付订单的过期时间（服务端秒级时间戳）。 */
+    var pendingOrderExpireAt: Long
+        get() = sp.getLong(KEY_PENDING_ORDER_EXPIRE, 0L)
+        set(value) = sp.edit().putLong(KEY_PENDING_ORDER_EXPIRE, value).apply()
+
+    /** 总开关。 */
+    var masterEnabled: Boolean
+        get() = sp.getBoolean(KEY_MASTER, false)
+        set(value) = sp.edit().putBoolean(KEY_MASTER, value).apply()
+
+    /**
+     * 全局默认模式。默认使用短剧广告模式，对应「看完广告自动翻下一集」这一核心场景。
+     * 取值为 MODE_TIMED / MODE_SMART / MODE_DRAMA。
+     */
+    var currentMode: String
+        get() = sp.getString(KEY_MODE, AppTargets.MODE_DRAMA) ?: AppTargets.MODE_DRAMA
+        set(value) = sp.edit().putString(KEY_MODE, value).apply()
+
+    /** 用户可编辑的广告关键词，逗号分隔。 */
+    var adKeywords: String
+        get() = sp.getString(KEY_AD_KEYWORDS, AppTargets.DEFAULT_AD_KEYWORDS) ?: AppTargets.DEFAULT_AD_KEYWORDS
+        set(value) = sp.edit().putString(KEY_AD_KEYWORDS, value).apply()
+
+    /** 用户可编辑的播放结束关键词，逗号分隔。 */
+    var endKeywords: String
+        get() = sp.getString(KEY_END_KEYWORDS, AppTargets.DEFAULT_END_KEYWORDS) ?: AppTargets.DEFAULT_END_KEYWORDS
+        set(value) = sp.edit().putString(KEY_END_KEYWORDS, value).apply()
+
+    /** 智能模式兜底超时秒数，超时后按定时方式滑动一次。 */
+    var smartMaxWaitSeconds: Int
+        get() = sp.getInt(KEY_SMART_MAX_WAIT, 90)
+        set(value) = sp.edit().putInt(KEY_SMART_MAX_WAIT, value).apply()
+
+    /** 短剧广告模式：可上滑关键词，命中时表示广告已播完，可以上滑看下一集。 */
+    var readyKeywords: String
+        get() = sp.getString(KEY_READY_KEYWORDS, AppTargets.DEFAULT_READY_KEYWORDS)
+            ?: AppTargets.DEFAULT_READY_KEYWORDS
+        set(value) = sp.edit().putString(KEY_READY_KEYWORDS, value).apply()
+
+    /** 短剧广告模式：倒计时 / 广告中关键词，命中时绝不滑动。 */
+    var adWaitKeywords: String
+        get() = sp.getString(KEY_AD_WAIT_KEYWORDS, AppTargets.DEFAULT_AD_WAIT_KEYWORDS)
+            ?: AppTargets.DEFAULT_AD_WAIT_KEYWORDS
+        set(value) = sp.edit().putString(KEY_AD_WAIT_KEYWORDS, value).apply()
+
+    /** 从窗口文本中剔除的常驻干扰词，例如「免广告」按钮。 */
+    var excludeKeywords: String
+        get() = sp.getString(KEY_EXCLUDE_KEYWORDS, AppTargets.DEFAULT_EXCLUDE_KEYWORDS)
+            ?: AppTargets.DEFAULT_EXCLUDE_KEYWORDS
+        set(value) = sp.edit().putString(KEY_EXCLUDE_KEYWORDS, value).apply()
+
+    /** 广告等待态超时兜底秒数；超时仍未出现可上滑提示时补滑一次，防止卡死。 */
+    var adWaitTimeoutSeconds: Int
+        get() = sp.getInt(KEY_AD_WAIT_TIMEOUT, AppTargets.DEFAULT_AD_WAIT_TIMEOUT_SECONDS)
+        set(value) = sp.edit().putInt(KEY_AD_WAIT_TIMEOUT, value).apply()
+
+    /** 是否检测播放进度条走到末尾，作为「正片播完、即将进入广告」的辅助信号。 */
+    var progressDetectEnabled: Boolean
+        get() = sp.getBoolean(KEY_PROGRESS_DETECT, true)
+        set(value) = sp.edit().putBoolean(KEY_PROGRESS_DETECT, value).apply()
+
+    /** 最近一次识别到的短剧状态标签，供主界面实时显示，方便排查。 */
+    var dramaPhaseLabel: String
+        get() = sp.getString(KEY_DRAMA_PHASE_LABEL, "等待识别") ?: "等待识别"
+        set(value) = sp.edit().putString(KEY_DRAMA_PHASE_LABEL, value).apply()
+
+    /** 最近一次自动滑动的原因，供主界面排查。 */
+    var lastScrollReason: String
+        get() = sp.getString(KEY_LAST_SCROLL_REASON, "无") ?: "无"
+        set(value) = sp.edit().putString(KEY_LAST_SCROLL_REASON, value).apply()
+
+    /** 暂停状态，可由通知栏或悬浮按钮切换。 */
+    var paused: Boolean
+        get() = sp.getBoolean(KEY_PAUSED, false)
+        set(value) = sp.edit().putBoolean(KEY_PAUSED, value).apply()
+
+    /** 最近一次观测到的前台包名，供界面调试显示。 */
+    var foregroundPackage: String
+        get() = sp.getString(KEY_FOREGROUND_PACKAGE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_FOREGROUND_PACKAGE, value).apply()
+
+    /**
+     * 一次性保存服务端授权快照，避免多次 apply 造成状态不一致。
+     *
+     * @param licenseJson 服务端 license 对象的 JSON 原文
+     * @param serverTime 同一响应中的 server_time（秒）
+     * @param source 授权来源，取 activate 或 pay
+     * @param graceUntil 离线宽限期截止时间（毫秒）
+     * @param expireMillis 授权到期时间（毫秒），仅用于兼容旧字段展示
+     */
+    fun saveLicenseSnapshot(
+        licenseJson: String,
+        serverTime: Long,
+        source: String,
+        graceUntil: Long,
+        expireMillis: Long
+    ) {
+        sp.edit()
+            .putString(KEY_CACHED_LICENSE, licenseJson)
+            .putLong(KEY_LAST_SERVER_TIME, serverTime)
+            .putLong(KEY_LAST_SYNC_WALL, System.currentTimeMillis())
+            .putString(KEY_LICENSE_SOURCE, source)
+            .putLong(KEY_OFFLINE_GRACE_UNTIL, graceUntil)
+            .putLong(KEY_LICENSE_EXPIRE, expireMillis)
+            .putString(KEY_LICENSE, "")
+            .apply()
+    }
+
+    /** 清除全部授权相关数据，回到未激活状态。服务器地址与设备 ID 保留。 */
+    fun clearLicenseState() {
+        sp.edit()
+            .remove(KEY_CACHED_LICENSE)
+            .remove(KEY_LAST_SERVER_TIME)
+            .remove(KEY_LAST_SYNC_WALL)
+            .remove(KEY_LICENSE_SOURCE)
+            .remove(KEY_OFFLINE_GRACE_UNTIL)
+            .remove(KEY_LICENSE_EXPIRE)
+            .remove(KEY_LICENSE)
+            .remove(KEY_DEVICE_TOKEN)
+            .apply()
+    }
+
+    /**
+     * 读取某个目标应用的配置。
+     * 未配置过的目标默认关闭，间隔 15 秒，模式跟随全局。
+     */
+    fun getTargetConfig(packageName: String): TargetConfig {
+        return TargetConfig(
+            packageName = packageName,
+            enabled = sp.getBoolean("${KEY_TARGET_ENABLED}_$packageName", false),
+            intervalSeconds = sp.getInt("${KEY_TARGET_INTERVAL}_$packageName", 15),
+            mode = sp.getString("${KEY_TARGET_MODE}_$packageName", AppTargets.MODE_FOLLOW)
+                ?: AppTargets.MODE_FOLLOW
+        )
+    }
+
+    /** 保存某个目标应用的配置。 */
+    fun setTargetConfig(config: TargetConfig) {
+        sp.edit()
+            .putBoolean("${KEY_TARGET_ENABLED}_${config.packageName}", config.enabled)
+            .putInt("${KEY_TARGET_INTERVAL}_${config.packageName}", config.intervalSeconds)
+            .putString("${KEY_TARGET_MODE}_${config.packageName}", config.mode)
+            .apply()
+    }
+
+    /** 获取用户自定义的全部包名。 */
+    fun getCustomPackages(): Set<String> {
+        return sp.getStringSet(KEY_CUSTOM_PACKAGES, emptySet()) ?: emptySet()
+    }
+
+    /** 添加一个自定义包名；已存在时不重复添加。 */
+    fun addCustomPackage(packageName: String) {
+        val current = getCustomPackages().toMutableSet()
+        current.add(packageName)
+        sp.edit().putStringSet(KEY_CUSTOM_PACKAGES, current).apply()
+    }
+
+    /** 删除一个自定义包名及其对应配置。 */
+    fun removeCustomPackage(packageName: String) {
+        val current = getCustomPackages().toMutableSet()
+        current.remove(packageName)
+        sp.edit()
+            .putStringSet(KEY_CUSTOM_PACKAGES, current)
+            .remove("${KEY_TARGET_ENABLED}_$packageName")
+            .remove("${KEY_TARGET_INTERVAL}_$packageName")
+            .remove("${KEY_TARGET_MODE}_$packageName")
+            .apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "autoscroll_prefs"
+        private const val KEY_LICENSE = "license_code"
+        private const val KEY_LICENSE_EXPIRE = "license_expire_millis"
+        private const val KEY_API_BASE_URL = "api_base_url"
+        private const val KEY_DEVICE_TOKEN = "device_token"
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_INSTALLATION_ID = "installation_id"
+        private const val KEY_LAST_SERVER_TIME = "last_server_time"
+        private const val KEY_LAST_SYNC_WALL = "last_sync_wall_time"
+        private const val KEY_CACHED_LICENSE = "cached_license_json"
+        private const val KEY_LICENSE_SOURCE = "license_source"
+        private const val KEY_OFFLINE_GRACE_UNTIL = "offline_grace_until"
+        private const val KEY_OFFLINE_GRACE_HOURS = "offline_grace_hours"
+        private const val KEY_PENDING_ORDER = "pending_order_no"
+        private const val KEY_PENDING_ORDER_EXPIRE = "pending_order_expire_at"
+        private const val KEY_MASTER = "master_enabled"
+        private const val KEY_MODE = "current_mode"
+        private const val KEY_AD_KEYWORDS = "ad_keywords"
+        private const val KEY_END_KEYWORDS = "end_keywords"
+        private const val KEY_SMART_MAX_WAIT = "smart_max_wait_seconds"
+        private const val KEY_READY_KEYWORDS = "ready_keywords"
+        private const val KEY_AD_WAIT_KEYWORDS = "ad_wait_keywords"
+        private const val KEY_EXCLUDE_KEYWORDS = "exclude_keywords"
+        private const val KEY_AD_WAIT_TIMEOUT = "ad_wait_timeout_seconds"
+        private const val KEY_PROGRESS_DETECT = "progress_detect_enabled"
+        private const val KEY_DRAMA_PHASE_LABEL = "drama_phase_label"
+        private const val KEY_LAST_SCROLL_REASON = "last_scroll_reason"
+        private const val KEY_PAUSED = "paused"
+        private const val KEY_FOREGROUND_PACKAGE = "foreground_package"
+        private const val KEY_CUSTOM_PACKAGES = "custom_packages"
+        private const val KEY_TARGET_ENABLED = "target_enabled"
+        private const val KEY_TARGET_INTERVAL = "target_interval"
+        private const val KEY_TARGET_MODE = "target_mode"
+    }
+}

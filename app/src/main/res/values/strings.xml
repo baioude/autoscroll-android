@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">自动滑动助手</string>
+    <string name="accessibility_description">允许本应用检测视频播放状态并模拟上滑手势，用于短剧和短视频的自动切换。</string>
+</resources>

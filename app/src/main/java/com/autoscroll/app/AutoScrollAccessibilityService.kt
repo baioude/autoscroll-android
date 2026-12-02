@@ -110,7 +110,8 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     private fun performSwipe(): Boolean {
         // 派发手势前最后一道门禁，防止引擎状态与授权状态出现短暂不一致。
         if (!licenseManager.isLicensed || !prefs.masterEnabled || prefs.paused) return false
-        if (!canPerformGestures()) return false
+        // 手势派发能力由 res/xml/accessibility_service_config.xml 的
+        // android:canPerformGestures="true" 声明；dispatchGesture 会返回是否派发成功。
 
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()

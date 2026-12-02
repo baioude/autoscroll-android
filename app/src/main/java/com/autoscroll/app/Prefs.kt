@@ -22,15 +22,12 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putLong(KEY_LICENSE_EXPIRE, value).apply()
 
     /**
-     * 服务端接口根地址。优先使用 ServerConfig 内置的编译期常量；
-     * 常量为空时回退到旧版本保存在本机的值（兼容升级用户）。
-     * 界面不再提供输入入口。
+     * 服务端接口根地址，编译时内置于 ServerConfig.API_BASE_URL。
+     * 常量为空表示服务尚未开通；界面不提供输入入口，也不回退旧版本保存在本机
+     * 的地址，确保升级用户不会被误判为「服务已开通」。
      */
-    var apiBaseUrl: String
-        get() = ServerConfig.API_BASE_URL.ifEmpty {
-            sp.getString(KEY_API_BASE_URL, "") ?: ""
-        }
-        set(value) = sp.edit().putString(KEY_API_BASE_URL, value).apply()
+    val apiBaseUrl: String
+        get() = ServerConfig.API_BASE_URL
 
     /** 服务端签发的 Bearer token，不打印到日志。 */
     var deviceToken: String
@@ -255,7 +252,6 @@ class Prefs(context: Context) {
         private const val PREFS_NAME = "autoscroll_prefs"
         private const val KEY_LICENSE = "license_code"
         private const val KEY_LICENSE_EXPIRE = "license_expire_millis"
-        private const val KEY_API_BASE_URL = "api_base_url"
         private const val KEY_DEVICE_TOKEN = "device_token"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_INSTALLATION_ID = "installation_id"

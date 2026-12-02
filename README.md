@@ -53,7 +53,7 @@
 1. 先按服务端部署文档启动 API，确认接口根地址形如 `https://your-domain.com/api`。
 2. 编辑 `app/src/main/java/com/autoscroll/app/ServerConfig.kt`，把 `API_BASE_URL` 设为 `https://你的域名/api`（必须以 /api 结尾），重新打包发版即可。App 内不需要、也没有任何地址输入框。应用会自动用设备 ID 向 `/api/auth/register` 注册，再调用 `/api/auth/login` 拉取授权；注册失败时重启应用即会自动重试。
 3. 推荐生产环境使用 HTTPS 证书；若在内网用 HTTP 明文调试，需要在构建配置中单独为调试版本开启 cleartext，应用本身不会全局放开明文流量。
-4. 界面上的「服务状态」一行会显示连接状态与错误提示；「设备标识」用于服务端绑定授权，设备 ID 变化时会提示重新激活。
+4. 界面上的「服务状态」一行会显示连接状态与错误提示；设备 ID 用于服务端绑定授权，变化时 App 会提示重新激活。
 
 ## 如何激活
 

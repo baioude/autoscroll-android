@@ -133,11 +133,11 @@ chmod +x ./gradlew
 `app-debug.apk`（**固定文件名**）与 `SHA256SUMS.txt` 挂到 Release 上：
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
-也可以在 `Actions` → `Run workflow` 时填写输入 `release_tag`（例如 `v1.2.0`）手动发布；
+也可以在 `Actions` → `Run workflow` 时填写输入 `release_tag`（例如 `v1.3.0`）手动发布；
 **留空则只构建、不发布**（日志会给出提示）。同名 Release 已存在时工作流会先删除再重建，
 避免重复失败。最终免登录直链格式为（把 `<OWNER>/<REPO>` 换成自己的，仓库必须 **Public**）：
 

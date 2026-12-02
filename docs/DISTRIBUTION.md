@@ -95,8 +95,8 @@ git push -u origin main
 
 ```bash
 cd autoscroll-android
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 工作流 `on.push.tags: ['v*']` 会触发，自动：
@@ -108,7 +108,7 @@ git push origin v1.2.0
    **`app-debug.apk`（固定文件名）** 与 `SHA256SUMS.txt` 挂到 Release 上。
 
 若同名 Release 已存在，工作流会先 `gh release delete --yes` 再重建，避免重复执行失败。
-也可在 Actions 页面 `Run workflow` 时填写 `release_tag`（如 `v1.2.0`）手动发布；**留空则只构建不发布**。
+也可在 Actions 页面 `Run workflow` 时填写 `release_tag`（如 `v1.3.0`）手动发布；**留空则只构建不发布**。
 
 到仓库 `Actions` 确认本次运行全绿，再到 `Releases` 页面确认 `app-debug.apk` 与 `SHA256SUMS.txt` 都在。
 
@@ -309,7 +309,7 @@ curl   https://你的域名/ | head -n 5                   # 下载页 HTML
 | `version.json`（`available`、`apk_url`、`sha256`、`size`、`updated_at`） | `autoscroll-server/web/apk/version.json`（由 `version.json.example` 复制） | `available: true`、`apk_url: "/download/app.apk"`、真实 SHA-256 与文件大小、真实日期 |
 | `你的域名` / `your-domain.com` / `你的域名.com` | 本文、`autoscroll-server/README.md`、Nginx 配置、ServerConfig.API_BASE_URL | 已备案且配好 HTTPS 的真实域名 |
 | App 内服务地址 | 代码常量 ServerConfig.API_BASE_URL（无界面输入框） | `https://你的域名/api`（必须以 `/api` 结尾） |
-| `release_tag` | GitHub Actions `Run workflow` 输入 | `v1.2.0`；留空表示只构建不发布 |
+| `release_tag` | GitHub Actions `Run workflow` 输入 | `v1.3.0`；留空表示只构建不发布 |
 | `/var/www/autoscroll-server` | 第 4.3 节命令、Nginx `alias` | 你服务器上实际的项目目录 |
 | `pay.你的域名.com` | `autoscroll-server/README.md` 支付回调示例 | 若授权与下载同域名，改成 `https://你的域名/api/pay/wechat/notify` 等实际回调地址 |
 
@@ -318,7 +318,7 @@ curl   https://你的域名/ | head -n 5                   # 下载页 HTML
 ## 6. 更新发版流程
 
 1. **改版本号**：`autoscroll-android/app/build.gradle` 里 `versionCode` 必须递增（当前 `3` → `4`），
-   `versionName` 改成新版本（当前 `1.2.0`）。Android 只允许覆盖安装 `versionCode` 更大的包。
+   `versionName` 改成新版本（当前 `1.3.0`）。Android 只允许覆盖安装 `versionCode` 更大的包。
 2. **改展示信息**：同步 `web/index.html` 的 `CONFIG.version` / `CONFIG.updatedAt`，以及
    `web/apk/version.json` 的 `version` / `updated_at` / `sha256` / `size` / `apk_url`。
 3. **重新构建**：`git tag v1.2.1 && git push origin v1.2.1`，或 Actions 手动填 `release_tag`。

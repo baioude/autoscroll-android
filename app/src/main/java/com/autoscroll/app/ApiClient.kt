@@ -92,7 +92,7 @@ object ApiClient {
     /** 客户端尚未初始化。 */
     const val CODE_NOT_INITIALIZED = -4
 
-    /** 本地配置错误（未填写地址或地址格式错误）。 */
+    /** 本地配置错误（服务未开通或内置地址格式错误）。 */
     const val CODE_BAD_CONFIG = -1
 
     /** 服务器返回内容不是预期 JSON。 */

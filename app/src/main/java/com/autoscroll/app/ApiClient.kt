@@ -85,7 +85,7 @@ interface ApiCallback<T> {
  *
  * 全部请求使用 HttpURLConnection + org.json，不引入第三方依赖；同步方法供子线程调用，
  * 异步方法自动切到子线程执行网络请求并把结果切回主线程。
- * BASE 地址由 ServerConfig.API_BASE_URL 编译时内置，Prefs 仅作旧版兼容回退；留空表示服务未开通。
+ * BASE 地址编译时内置于 ServerConfig.API_BASE_URL，留空表示服务未开通；界面无输入入口。
  */
 object ApiClient {
 

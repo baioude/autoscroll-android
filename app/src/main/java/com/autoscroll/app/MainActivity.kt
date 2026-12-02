@@ -176,7 +176,7 @@ class MainActivity : Activity() {
         val urlInput = EditText(this).apply {
             setText(prefs.apiBaseUrl)
             hint = "https://example.com/api"
-            singleLine = true
+            setSingleLine(true)
         }
         card.addView(urlInput, matchWrap())
 
@@ -187,7 +187,7 @@ class MainActivity : Activity() {
         val graceInput = EditText(this).apply {
             setText(prefs.offlineGraceHours.toString())
             inputType = InputType.TYPE_CLASS_NUMBER
-            singleLine = true
+            setSingleLine(true)
         }
         card.addView(graceInput, matchWrap())
 
@@ -263,7 +263,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply {
             hint = "请输入激活码，例如 AS-M-20261231-XXXXXX"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            singleLine = true
+            setSingleLine(true)
         }
         card.addView(input, matchWrap())
 
@@ -1039,7 +1039,7 @@ class MainActivity : Activity() {
 
         val input = EditText(this).apply {
             hint = "例如 com.example.drama"
-            singleLine = true
+            setSingleLine(true)
         }
         card.addView(input, matchWrap())
 

@@ -38,16 +38,40 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 配置 JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: 配置 Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          # ubuntu-latest 已预装 Android SDK，无需第三方 action；显式写入环境供后续步骤使用。
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "Android SDK 目录：$SDK"
+          ls -la "$SDK" || true
+          command -v sdkmanager || true
 
       - name: 安装 Android SDK Platform 34 与构建工具
-        run: yes | sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          # 优先用预装 SDK 的绝对路径；不存在时再回退到 PATH 中的 sdkmanager。
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::未找到可执行的 sdkmanager，请检查 runner 预装 Android SDK（$SDK）。"
+            exit 1
+          fi
+          echo "使用 sdkmanager：$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # 不启用 pipefail：yes 在 sdkmanager 读完输入后可能以 SIGPIPE 退出，不能掩盖 sdkmanager 的真实状态。
+          yes | "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
 
       - name: 构建 Debug APK
         run: chmod +x ./gradlew && ./gradlew assembleDebug --stacktrace

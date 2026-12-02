@@ -84,8 +84,8 @@ interface ApiCallback<T> {
  * 服务端接口客户端。
  *
  * 全部请求使用 HttpURLConnection + org.json，不引入第三方依赖；同步方法供子线程调用，
- * 异步方法自动切到子线程执行网络请求并把结果切回主线程。BASE 地址由用户在设置页填写，
- * 格式形如 https://example.com/api，从 Prefs 中读取。
+ * 异步方法自动切到子线程执行网络请求并把结果切回主线程。
+ * BASE 地址由 ServerConfig.API_BASE_URL 编译时内置，Prefs 仅作旧版兼容回退；留空表示服务未开通。
  */
 object ApiClient {
 
@@ -110,7 +110,7 @@ object ApiClient {
     const val CODE_NOT_PAID = 1006
     const val CODE_SERVER = 2001
 
-    private const val APP_VERSION = "1.2.0"
+    private const val APP_VERSION = "1.3.0"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
 
@@ -125,7 +125,7 @@ object ApiClient {
         appContext = context.applicationContext
     }
 
-    /** 是否已填写可用的服务器地址。 */
+    /** 是否已内置可用的服务器地址（服务是否开通）。 */
     fun isConfigured(): Boolean {
         val context = appContext ?: return false
         return Prefs(context).apiBaseUrl.isNotEmpty()
@@ -238,12 +238,12 @@ object ApiClient {
         val context = appContext ?: throw ApiException(CODE_NOT_INITIALIZED, "网络客户端尚未初始化")
         val base = Prefs(context).apiBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) {
-            throw ApiException(CODE_BAD_CONFIG, "尚未填写服务器地址，请先在设置中输入")
+            throw ApiException(CODE_BAD_CONFIG, "服务尚未开通，请稍后再试")
         }
         if (!base.startsWith("https://", ignoreCase = true) &&
             !base.startsWith("http://", ignoreCase = true)
         ) {
-            throw ApiException(CODE_BAD_CONFIG, "服务器地址格式不正确，应使用 https:// 或 http:// 开头")
+            throw ApiException(CODE_BAD_CONFIG, "内置服务地址配置不正确，请联系管理员")
         }
         val query = "order_no=${URLEncoder.encode(orderNo, "UTF-8")}" +
             "&device_id=${URLEncoder.encode(deviceId, "UTF-8")}"
@@ -260,7 +260,7 @@ object ApiClient {
             connection.setRequestProperty("Cache-Control", "no-store")
             val token = Prefs(context).deviceToken
             if (token.isEmpty()) {
-                throw ApiException(CODE_TOKEN_INVALID, "登录状态已失效，请重新连接服务器")
+                throw ApiException(CODE_TOKEN_INVALID, "登录状态已失效，请稍后重试")
             }
             connection.setRequestProperty("Authorization", "Bearer $token")
 
@@ -385,12 +385,12 @@ object ApiClient {
         val context = appContext ?: throw ApiException(CODE_NOT_INITIALIZED, "网络客户端尚未初始化")
         val base = Prefs(context).apiBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) {
-            throw ApiException(CODE_BAD_CONFIG, "尚未填写服务器地址，请先在设置中输入")
+            throw ApiException(CODE_BAD_CONFIG, "服务尚未开通，请稍后再试")
         }
         if (!base.startsWith("https://", ignoreCase = true) &&
             !base.startsWith("http://", ignoreCase = true)
         ) {
-            throw ApiException(CODE_BAD_CONFIG, "服务器地址格式不正确，应使用 https:// 或 http:// 开头")
+            throw ApiException(CODE_BAD_CONFIG, "内置服务地址配置不正确，请联系管理员")
         }
 
         val queryString = if (query.isNullOrEmpty()) {
@@ -421,7 +421,7 @@ object ApiClient {
             if (auth) {
                 val token = Prefs(context).deviceToken
                 if (token.isEmpty()) {
-                    throw ApiException(CODE_TOKEN_INVALID, "登录状态已失效，请重新连接服务器")
+                    throw ApiException(CODE_TOKEN_INVALID, "登录状态已失效，请稍后重试")
                 }
                 connection.setRequestProperty("Authorization", "Bearer $token")
             }
@@ -447,7 +447,7 @@ object ApiClient {
             val json = try {
                 JSONObject(raw)
             } catch (e: JSONException) {
-                throw ApiException(CODE_BAD_RESPONSE, "服务器返回内容不是有效 JSON，请检查服务器地址")
+                throw ApiException(CODE_BAD_RESPONSE, "服务返回内容不是有效 JSON，请稍后重试")
             }
 
             if (responseCode !in 200..299) {
@@ -501,8 +501,8 @@ object ApiClient {
 
     private fun httpMessage(responseCode: Int): String {
         return when (responseCode) {
-            401, 403 -> "登录状态已失效，请重新连接服务器"
-            in 400..499 -> "服务器拒绝请求（HTTP $responseCode），请检查服务器地址"
+            401, 403 -> "登录状态已失效，请稍后重试"
+            in 400..499 -> "服务拒绝请求（HTTP $responseCode），请稍后重试"
             in 500..599 -> "服务器暂时不可用（HTTP $responseCode），请稍后重试"
             else -> "服务器响应异常（HTTP $responseCode）"
         }
@@ -513,15 +513,15 @@ object ApiClient {
         return when (code) {
             CODE_SUCCESS -> "操作成功"
             CODE_PARAM -> "请求参数错误，请检查设备信息或服务器配置"
-            CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+            CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
             CODE_CODE_INVALID -> "激活码无效，请检查后重试"
             CODE_CODE_USED -> "激活码已被使用，请更换激活码"
             CODE_ORDER_MISSING -> "订单不存在，请重新下单"
             CODE_NOT_PAID -> "订单尚未支付，请完成支付后再查询"
             CODE_SERVER -> "服务器错误，请稍后重试"
-            CODE_BAD_CONFIG -> "服务器地址配置不正确，请填写 https://域名/api"
-            CODE_BAD_RESPONSE -> "服务器返回数据格式不正确，请检查服务器地址"
-            NETWORK_ERROR -> "网络不可达，请检查手机网络或服务器地址"
+            CODE_BAD_CONFIG -> "服务尚未开通或配置异常，请稍后再试"
+            CODE_BAD_RESPONSE -> "服务返回数据格式不正确，请稍后重试"
+            NETWORK_ERROR -> "网络不可达，请检查手机网络或稍后重试"
             CODE_NOT_INITIALIZED -> "网络客户端尚未初始化"
             else -> "请求失败（错误码 $code），请稍后重试"
         }
@@ -530,10 +530,10 @@ object ApiClient {
     /** 将底层网络异常转换为不泄露敏感信息的中文提示。 */
     private fun readableNetworkError(error: Exception): String {
         return when (error) {
-            is SocketTimeoutException -> "连接服务器超时，请检查网络或稍后重试"
-            is UnknownHostException -> "无法解析服务器地址，请检查网络或服务器地址"
+            is SocketTimeoutException -> "连接服务超时，请检查网络或稍后重试"
+            is UnknownHostException -> "无法解析服务地址，请检查网络或稍后重试"
             is SSLException -> "HTTPS 证书校验失败，请检查服务器证书配置"
-            is SocketException -> "无法连接服务器，请检查网络或服务器地址"
+            is SocketException -> "无法连接服务，请检查网络或稍后重试"
             else -> "网络请求失败，请检查网络或稍后重试"
         }
     }

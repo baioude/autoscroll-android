@@ -288,7 +288,7 @@ curl   https://你的域名/ | head -n 5                   # 下载页 HTML
 1. 手机浏览器打开 `https://你的域名/`（路径 A 则是你的静态页地址），状态显示「安装包已就绪」。
 2. 点「下载 APK」→ 系统提示「安装未知来源应用」→ 按引导给浏览器开权限 → 完成安装。
 3. 打开 App → 开启**无障碍服务** → 开启**悬浮窗权限** → Android 13+ 允许通知权限。
-4. 在「服务器设置」填 `https://你的域名/api`，点「保存服务器设置并连接」；页面上的
+4. 发布方把 `https://你的域名/api` 写入 ServerConfig.API_BASE_URL 并重新打包发版；App 内无需任何配置，服务开通后首屏付费入口自动可用；页面上的
    「授权服务状态」可用于快速判断服务端是否可达。
 5. 用激活码兑换或购买套餐激活（周卡 0.5 元 / 月卡 1.5 元 / 年卡 10 元，与 `/api/plans` 一致）。
 6. 选「短剧广告（推荐）」模式，勾选目标 App，打开总开关，按 `docs/DRAMA_MODE.md` 核对关键词。
@@ -307,8 +307,8 @@ curl   https://你的域名/ | head -n 5                   # 下载页 HTML
 | `CONFIG.repo` | `web/index.html` 顶部 `CONFIG` | `你的用户名/你的仓库名`，用于 GitHub API 解析与页脚链接 |
 | `CONFIG.version` / `CONFIG.updatedAt` / `CONFIG.sha256` / `CONFIG.sizeText` | `web/index.html` 顶部 `CONFIG` | 与 `version.json`、`SHA256SUMS.txt`、实际包一致；`sha256`/`sizeText` 没有就留空 |
 | `version.json`（`available`、`apk_url`、`sha256`、`size`、`updated_at`） | `autoscroll-server/web/apk/version.json`（由 `version.json.example` 复制） | `available: true`、`apk_url: "/download/app.apk"`、真实 SHA-256 与文件大小、真实日期 |
-| `你的域名` / `your-domain.com` / `你的域名.com` | 本文、`autoscroll-server/README.md`、Nginx 配置、App 内服务器地址 | 已备案且配好 HTTPS 的真实域名 |
-| App 内「服务器地址」 | App 主界面「服务器设置」（不是代码常量） | `https://你的域名/api`（必须以 `/api` 结尾） |
+| `你的域名` / `your-domain.com` / `你的域名.com` | 本文、`autoscroll-server/README.md`、Nginx 配置、ServerConfig.API_BASE_URL | 已备案且配好 HTTPS 的真实域名 |
+| App 内服务地址 | 代码常量 ServerConfig.API_BASE_URL（无界面输入框） | `https://你的域名/api`（必须以 `/api` 结尾） |
 | `release_tag` | GitHub Actions `Run workflow` 输入 | `v1.2.0`；留空表示只构建不发布 |
 | `/var/www/autoscroll-server` | 第 4.3 节命令、Nginx `alias` | 你服务器上实际的项目目录 |
 | `pay.你的域名.com` | `autoscroll-server/README.md` 支付回调示例 | 若授权与下载同域名，改成 `https://你的域名/api/pay/wechat/notify` 等实际回调地址 |

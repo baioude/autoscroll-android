@@ -102,8 +102,8 @@ class LicenseManager(private val prefs: Prefs) {
 
     /** 未发起请求时显示的本地状态说明。 */
     fun statusDetail(): String {
-        if (!ApiClient.isConfigured()) return "尚未填写服务器地址，无法联网验证授权"
-        if (prefs.deviceToken.isEmpty()) return "尚未完成设备注册，请点击重新连接服务器"
+        if (!ApiClient.isConfigured()) return "服务尚未开通，开通后即可付费使用"
+        if (prefs.deviceToken.isEmpty()) return "服务已开通但尚未完成设备注册，请重启应用重试"
         val license = cachedLicense() ?: return "尚未获取到授权信息，请兑换激活码或购买套餐"
         if (!license.valid) return "服务端记录为未授权，请兑换激活码或购买套餐"
         if (System.currentTimeMillis() > prefs.offlineGraceUntil) {
@@ -132,7 +132,7 @@ class LicenseManager(private val prefs: Prefs) {
         callback: (LicenseState) -> Unit
     ) {
         if (!ApiClient.isConfigured()) {
-            callback(currentState("未配置", "请先在服务器设置中填写地址，格式如 https://域名/api"))
+            callback(currentState("未开通", "服务尚未开通，开通后即可付费使用"))
             return
         }
         if (prefs.deviceToken.isEmpty()) {
@@ -185,7 +185,7 @@ class LicenseManager(private val prefs: Prefs) {
                     if (allowRegisterRetry) {
                         bootstrapInternal(deviceId, false, requestId, callback)
                     } else {
-                        callback(currentState("未授权", "登录状态已失效，请重新连接服务器或重新激活"))
+                        callback(currentState("未授权", "登录状态已失效，请稍后重试"))
                     }
                     return
                 }
@@ -197,7 +197,7 @@ class LicenseManager(private val prefs: Prefs) {
     /** 定时调用 verify 刷新授权，服务端时间是唯一到期判断依据。 */
     fun refresh(deviceId: String, callback: (LicenseState) -> Unit) {
         if (!ApiClient.isConfigured()) {
-            callback(currentState("未配置", "请先填写服务器地址"))
+            callback(currentState("未开通", "服务尚未开通，暂无法刷新授权"))
             return
         }
         if (prefs.deviceToken.isEmpty()) {
@@ -229,7 +229,7 @@ class LicenseManager(private val prefs: Prefs) {
             return
         }
         if (!ApiClient.isConfigured()) {
-            callback(ActivationResult(false, "请先填写服务器地址"))
+            callback(ActivationResult(false, "服务尚未开通，暂无法兑换激活码"))
             return
         }
         ApiClient.redeemAsync(deviceId, code, object : ApiCallback<LicenseResult> {
@@ -250,7 +250,7 @@ class LicenseManager(private val prefs: Prefs) {
                 val text = when (code) {
                     ApiClient.CODE_CODE_INVALID -> "激活码无效，请检查后重试"
                     ApiClient.CODE_CODE_USED -> "激活码已被使用，请更换激活码"
-                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
                     ApiClient.CODE_SERVER -> "服务器错误，请稍后重试"
                     else -> message
                 }
@@ -264,7 +264,7 @@ class LicenseManager(private val prefs: Prefs) {
         applyServerLicense(license, SOURCE_PAYMENT)
     }
 
-    /** 清除本机授权状态（保留服务器地址与设备 ID）。 */
+    /** 清除本机授权状态（设备 ID 与内置服务地址保留） */
     fun clearLocal() {
         prefs.clearLicenseState()
     }

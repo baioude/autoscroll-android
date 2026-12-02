@@ -21,9 +21,15 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LICENSE_EXPIRE, 0L)
         set(value) = sp.edit().putLong(KEY_LICENSE_EXPIRE, value).apply()
 
-    /** 服务端接口根地址，例如 https://example.com/api，默认留空提示必填。 */
+    /**
+     * 服务端接口根地址。优先使用 ServerConfig 内置的编译期常量；
+     * 常量为空时回退到旧版本保存在本机的值（兼容升级用户）。
+     * 界面不再提供输入入口。
+     */
     var apiBaseUrl: String
-        get() = sp.getString(KEY_API_BASE_URL, "") ?: ""
+        get() = ServerConfig.API_BASE_URL.ifEmpty {
+            sp.getString(KEY_API_BASE_URL, "") ?: ""
+        }
         set(value) = sp.edit().putString(KEY_API_BASE_URL, value).apply()
 
     /** 服务端签发的 Bearer token，不打印到日志。 */
@@ -184,7 +190,7 @@ class Prefs(context: Context) {
             .apply()
     }
 
-    /** 清除全部授权相关数据，回到未激活状态。服务器地址与设备 ID 保留。 */
+    /** 清除授权缓存与登录令牌，回到未激活状态；设备 ID 与内置服务地址不受影响。 */
     fun clearLicenseState() {
         sp.edit()
             .remove(KEY_CACHED_LICENSE)

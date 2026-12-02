@@ -96,7 +96,7 @@ class MainActivity : Activity() {
         startPeriodicVerify()
         if (prefs.pendingOrderNo.isNotEmpty()) startOrderPolling(false)
         if (device.changed) {
-            Toast.makeText(this, "设备标识已变化，请重新连接服务器并激活授权", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "设备标识已变化，请重新激活授权", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -127,13 +127,8 @@ class MainActivity : Activity() {
         licenseStatusText = null
         paymentStatusText = null
         addTitle()
-        addServerCard()
-        if (licenseManager.isLicensed) {
-            addLicenseStatusCard()
-        } else {
-            addActivationCard()
-        }
-        // 总开关始终显示，未授权时禁用并给出提示，避免用户误以为开关仍可用。
+        addPurchaseCard()          // 首屏：付费入口
+        if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
         addGlobalCard()
         if (licenseManager.isLicensed) {
             addKeywordCard()
@@ -141,7 +136,6 @@ class MainActivity : Activity() {
             addCustomPackageCard()
             addPermissionCard()
         }
-        addPurchaseCard()
         addFooterCard()
     }
 
@@ -156,93 +150,11 @@ class MainActivity : Activity() {
         container.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
-            text = "短视频 / 短剧 播完自动切换（服务端授权版）"
+            text = "短视频 / 短剧 播完自动切换（付费解锁版）"
             textSize = 12f
             gravity = Gravity.CENTER
         }
         container.addView(subtitle, matchWrap())
-    }
-
-    /** 服务器地址、离线宽限期与连接状态设置区。 */
-    private fun addServerCard() {
-        val card = card()
-        card.addView(sectionLabel("服务器设置"))
-
-        card.addView(TextView(this).apply {
-            text = "请填写服务端部署地址，格式 https://域名/api；首次使用必须联网注册设备。"
-            textSize = 12f
-        }, matchWrap())
-
-        val urlInput = EditText(this).apply {
-            setText(prefs.apiBaseUrl)
-            hint = "https://example.com/api"
-            setSingleLine(true)
-        }
-        card.addView(urlInput, matchWrap())
-
-        card.addView(TextView(this).apply {
-            text = "离线宽限期（小时，1-720，默认 24；超时必须联网重新验证）"
-            textSize = 12f
-        }, matchWrap())
-        val graceInput = EditText(this).apply {
-            setText(prefs.offlineGraceHours.toString())
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-        }
-        card.addView(graceInput, matchWrap())
-
-        val saveButton = Button(this).apply { text = "保存服务器设置并连接" }
-        saveButton.setOnClickListener {
-            val normalized = normalizeBaseUrl(urlInput.text.toString())
-            if (normalized.isEmpty()) {
-                Toast.makeText(this, "服务器地址格式不正确，请填写 https://域名/api", Toast.LENGTH_LONG).show()
-                return@setOnClickListener
-            }
-            val hours = graceInput.text.toString().toIntOrNull() ?: 24
-            val safeHours = hours.coerceIn(1, 720)
-            val baseChanged = prefs.apiBaseUrl != normalized
-            prefs.apiBaseUrl = normalized
-            prefs.offlineGraceHours = safeHours
-            if (baseChanged) {
-                licenseManager.clearLocal()
-                prefs.masterEnabled = false
-                lastKnownLicensed = false
-                AutoScrollAccessibilityService.stopCallback?.invoke()
-                AutoScrollAccessibilityService.onLicenseChanged(false)
-                render()
-            }
-            Toast.makeText(this, "服务器设置已保存", Toast.LENGTH_SHORT).show()
-            syncLicense()
-        }
-        card.addView(saveButton, matchWrap())
-
-        serverStatusText = TextView(this).apply {
-            text = connectionSummary()
-            textSize = 12f
-        }
-        card.addView(serverStatusText, matchWrap())
-
-        card.addView(TextView(this).apply {
-            text = "设备标识：$deviceId"
-            textSize = 11f
-        }, matchWrap())
-
-        val retryButton = Button(this).apply { text = "重新连接服务器（重试注册）" }
-        retryButton.setOnClickListener {
-            if (!ApiClient.isConfigured()) {
-                Toast.makeText(this, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
-            } else {
-                syncLicense()
-            }
-        }
-        card.addView(retryButton, matchWrap())
-
-        val refreshButton = Button(this).apply { text = "立即刷新授权" }
-        refreshButton.setOnClickListener {
-            licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
-        }
-        card.addView(refreshButton, matchWrap())
-        container.addView(card, matchWrap())
     }
 
     /** 未授权时的激活区，激活码由服务端校验。 */
@@ -256,7 +168,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "请输入服务端激活码，或在下方购买套餐。旧版离线码不再由本机放行，需由服务端导入后兑换。"
+            text = "请输入服务端激活码，或在上方购买套餐。旧版离线码不再由本机放行，需由服务端导入后兑换。"
             textSize = 12f
         }, matchWrap())
 
@@ -322,9 +234,27 @@ class MainActivity : Activity() {
     private fun addPurchaseCard() {
         val card = card()
         card.addView(sectionLabel("购买授权"))
+
+        val serviceReady = ApiClient.isConfigured()
+        serverStatusText = TextView(this).apply {
+            text = if (serviceReady) connectionSummary() else SERVICE_NOT_READY_HINT
+            textSize = 13f
+            setTextColor(resources.getColor(if (serviceReady) R.color.text_primary else R.color.accent, theme))
+        }
+        card.addView(serverStatusText, matchWrap())
+
         card.addView(TextView(this).apply {
-            text = "选择档位与支付渠道后创建订单，浏览器打开支付链接完成付款。"
+            text = if (serviceReady) {
+                "选择档位与支付渠道后创建订单，用微信或支付宝扫码完成付款，付款成功自动解锁。"
+            } else {
+                "付费入口会在服务开通、发布新版本后自动启用；无需在本机填写任何地址。"
+            }
             textSize = 12f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "支付方式"
+            textSize = 13f
         }, matchWrap())
 
         val channelGroup = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -332,20 +262,28 @@ class MainActivity : Activity() {
             id = View.generateViewId()
             text = "微信支付"
             isChecked = true
+            isEnabled = serviceReady
         }
         val alipay = RadioButton(this).apply {
             id = View.generateViewId()
             text = "支付宝"
+            isEnabled = serviceReady
         }
         channelGroup.addView(wechat)
         channelGroup.addView(alipay)
         card.addView(channelGroup, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "选择套餐（付款成功自动解锁）"
+            textSize = 13f
+        }, matchWrap())
 
         val plansRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val weekButton = Button(this).apply { text = "周卡\n0.5 元" }
         val monthButton = Button(this).apply { text = "月卡\n1.5 元" }
         val yearButton = Button(this).apply { text = "年卡\n10 元" }
         for (button in listOf(weekButton, monthButton, yearButton)) {
+            button.isEnabled = serviceReady
             plansRow.addView(
                 button,
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -369,7 +307,10 @@ class MainActivity : Activity() {
         }
         card.addView(paymentStatusText, matchWrap())
 
-        val queryButton = Button(this).apply { text = "我已完成支付，立即查询" }
+        val queryButton = Button(this).apply {
+            text = "我已完成支付，立即查询"
+            isEnabled = serviceReady
+        }
         queryButton.setOnClickListener {
             if (prefs.pendingOrderNo.isEmpty()) {
                 Toast.makeText(this, "请先选择档位创建订单", Toast.LENGTH_SHORT).show()
@@ -389,7 +330,7 @@ class MainActivity : Activity() {
         paymentButton: Button
     ) {
         if (!ApiClient.isConfigured()) {
-            Toast.makeText(this, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "服务尚未开通，暂无法下单", Toast.LENGTH_SHORT).show()
             return
         }
         val channel = if (channelGroup.checkedRadioButtonId == alipay.id) "alipay" else "wechat"
@@ -417,7 +358,7 @@ class MainActivity : Activity() {
                         val text = when (code) {
                             ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
                             ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
-                            ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+                            ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
                             else -> message
                         }
                         Toast.makeText(
@@ -443,7 +384,7 @@ class MainActivity : Activity() {
             override fun onError(code: Int, message: String) {
                 paymentButton.isEnabled = true
                 val text = when (code) {
-                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请重新连接服务器"
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
                     ApiClient.CODE_SERVER -> "服务器错误，请稍后重试"
                     else -> message
                 }
@@ -623,7 +564,7 @@ class MainActivity : Activity() {
                 val text = when (code) {
                     ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
                     ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
-                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，正在重新连接服务器"
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，正在自动重连"
                     else -> "订单查询失败：$message"
                 }
                 if (text != lastOrderError) {
@@ -643,7 +584,7 @@ class MainActivity : Activity() {
         lastSyncAttemptAt = System.currentTimeMillis()
         lastConnection = "正在连接"
         lastDetail = "正在与服务器同步授权状态..."
-        serverStatusText?.text = connectionSummary()
+        refreshServiceStatus()
         licenseManager.bootstrap(deviceId) { state -> handleLicenseState(state, false) }
     }
 
@@ -676,7 +617,7 @@ class MainActivity : Activity() {
         if (forceRender || state.licensed != licensedBefore) {
             render()
         } else {
-            serverStatusText?.text = connectionSummary()
+            refreshServiceStatus()
             licenseStatusText?.text = licenseSummary()
         }
     }
@@ -695,29 +636,23 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 服务状态行：未开通时显示固定引导语，已开通时显示连接摘要。 */
+    private fun refreshServiceStatus() {
+        serverStatusText?.text = if (ApiClient.isConfigured()) {
+            connectionSummary()
+        } else {
+            SERVICE_NOT_READY_HINT
+        }
+    }
+
     private fun connectionSummary(): String {
         val detail = lastDetail.ifEmpty { licenseManager.statusDetail() }
-        return "服务器连接：$lastConnection；$detail"
+        return "服务状态：$lastConnection；$detail"
     }
 
     private fun licenseSummary(): String {
         val info = licenseManager.currentInfo() ?: return "当前档位：-；到期时间：-；来源：-"
         return "当前档位：${info.typeLabel}\n到期时间：${info.expireDate}\n授权来源：${licenseManager.sourceLabel()}"
-    }
-
-    /** 规范化服务器地址，只接受带协议的 http(s) URL，尾部斜杠统一去掉。 */
-    private fun normalizeBaseUrl(raw: String): String {
-        val value = raw.trim().trimEnd('/')
-        if (value.isEmpty()) return ""
-        if (!value.startsWith("https://", ignoreCase = true) &&
-            !value.startsWith("http://", ignoreCase = true)
-        ) {
-            return ""
-        }
-        val rest = value.substringAfter("://")
-        val host = rest.substringBefore('/')
-        if (host.isEmpty() || host.contains(' ')) return ""
-        return value
     }
 
     /** 总开关与全局模式单选。 */
@@ -1148,7 +1083,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.2.0（短剧广告模式）"
+            text = "版本 1.3.0（付费入口前置 · 服务地址内置）"
             textSize = 11f
         }, matchWrap())
 
@@ -1235,5 +1170,7 @@ class MainActivity : Activity() {
         private const val RESUME_SYNC_INTERVAL_MS = 60L * 1000L
         private const val POLL_INTERVAL_MS = 3000L
         private const val POLL_MAX_MS = 5L * 60L * 1000L
+        private const val SERVICE_NOT_READY_HINT =
+            "服务未开通：当前版本尚未接入授权与收款服务，开通后即可在此付费并解锁全部功能。"
     }
 }

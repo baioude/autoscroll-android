@@ -62,7 +62,7 @@ chmod +x ./gradlew
 ## 五、手机端安装与配置
 
 1. 将 APK 传到手机，点击安装。系统提示“禁止安装未知来源应用”时，按提示打开对应来源的安装权限。
-2. 首次打开 App 会显示激活页。当前版本使用**服务端授权**，需先部署服务端（见 `autoscroll-server/README.md`），在「服务器设置」填写 `https://你的域名/api` 并保存连接。
+2. 首次打开 App 会显示激活页。当前版本使用**服务端授权**，需先部署服务端（见 `autoscroll-server/README.md`），发布方把 `https://你的域名/api` 内置到 `app/src/main/java/com/autoscroll/app/ServerConfig.kt` 的 `API_BASE_URL` 后重新打包；App 内无输入入口，服务未开通时首屏会明确提示。
    注意：`tools/generate_license.py` 是历史离线码工具，仅供迁移排查，**不能**再用于激活；当前激活码请用服务端 `python tools/gen_codes.py M 100` 生成，或在「购买授权」区扫码购买套餐。
 3. 点击主界面的 `打开无障碍设置`，在系统设置中找到“自动滑动助手”，打开开关。不同品牌手机的入口名称可能是“无障碍服务”“辅助功能”。
 4. 点击 `开启悬浮窗权限`，在系统设置中允许本应用显示悬浮窗。授权后回到 App 点击“显示悬浮按钮”。

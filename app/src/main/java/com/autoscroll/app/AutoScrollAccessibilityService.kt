@@ -10,7 +10,7 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.GestureDescription
+import android.accessibilityservice.GestureDescription
 
 /**
  * 无障碍服务核心。
@@ -110,7 +110,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     private fun performSwipe(): Boolean {
         // 派发手势前最后一道门禁，防止引擎状态与授权状态出现短暂不一致。
         if (!licenseManager.isLicensed || !prefs.masterEnabled || prefs.paused) return false
-        if (!canPerformGestures) return false
+        if (!canPerformGestures()) return false
 
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()

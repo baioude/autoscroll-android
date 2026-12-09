@@ -9,4 +9,15 @@ package com.autoscroll.app
  */
 object ServerConfig {
     const val API_BASE_URL: String = ""
+
+    /**
+     * 免费功能测试版开关（编译期常量）。
+     *
+     * true  = 免费测试版：跳过授权与付费校验，全部功能解锁，不发任何网络请求；
+     *         仅用于本人真机验证自动滑动 / 短剧三态翻集是否正常工作。
+     * false = 正式付费版：恢复完整的服务端授权逻辑与付费入口。
+     *
+     * 切回正式版只需把本常量改成 false 并重新打包，其余代码无需改动。
+     */
+    const val FREE_TEST_BUILD: Boolean = true
 }

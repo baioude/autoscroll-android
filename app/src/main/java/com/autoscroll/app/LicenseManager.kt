@@ -61,6 +61,9 @@ class LicenseManager(private val prefs: Prefs) {
     /** 当前是否处于有效授权期，判断基于服务端缓存与离线宽限期。 */
     val isLicensed: Boolean
         get() {
+            // 免费功能测试版：单点放行。界面配置卡、总开关、无障碍引擎、
+            // 手势派发前的最后一道门禁都通过本属性判断，无需逐个修改。
+            if (ServerConfig.FREE_TEST_BUILD) return true
             val license = cachedLicense() ?: return false
             return isLocallyAllowed(license)
         }

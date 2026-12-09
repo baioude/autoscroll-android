@@ -92,11 +92,13 @@ class MainActivity : Activity() {
         AutoScrollAccessibilityService.onLicenseChanged(lastKnownLicensed)
         render()
         startRefresh()
-        syncLicense()
-        startPeriodicVerify()
-        if (prefs.pendingOrderNo.isNotEmpty()) startOrderPolling(false)
-        if (device.changed) {
-            Toast.makeText(this, "设备标识已变化，请重新激活授权", Toast.LENGTH_LONG).show()
+        if (!ServerConfig.FREE_TEST_BUILD) {
+            syncLicense()
+            startPeriodicVerify()
+            if (prefs.pendingOrderNo.isNotEmpty()) startOrderPolling(false)
+            if (device.changed) {
+                Toast.makeText(this, "设备标识已变化，请重新激活授权", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -104,8 +106,10 @@ class MainActivity : Activity() {
         super.onResume()
         // 授权状态或无障碍开关可能在外部被修改，返回界面时重新渲染。
         render()
-        if (System.currentTimeMillis() - lastSyncAttemptAt > RESUME_SYNC_INTERVAL_MS) syncLicense()
-        if (prefs.pendingOrderNo.isNotEmpty() && orderPollRunnable == null) startOrderPolling(false)
+        if (!ServerConfig.FREE_TEST_BUILD) {
+            if (System.currentTimeMillis() - lastSyncAttemptAt > RESUME_SYNC_INTERVAL_MS) syncLicense()
+            if (prefs.pendingOrderNo.isNotEmpty() && orderPollRunnable == null) startOrderPolling(false)
+        }
     }
 
     override fun onDestroy() {
@@ -127,8 +131,12 @@ class MainActivity : Activity() {
         licenseStatusText = null
         paymentStatusText = null
         addTitle()
-        addPurchaseCard()          // 首屏：付费入口
-        if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
+        if (ServerConfig.FREE_TEST_BUILD) {
+            addFreeTestCard()
+        } else {
+            addPurchaseCard()          // 首屏：付费入口
+            if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
+        }
         addGlobalCard()
         if (licenseManager.isLicensed) {
             addKeywordCard()
@@ -150,11 +158,38 @@ class MainActivity : Activity() {
         container.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
-            text = "短视频 / 短剧 播完自动切换（付费解锁版）"
+            text = if (ServerConfig.FREE_TEST_BUILD) {
+                "短视频 / 短剧 播完自动切换 · 免费测试版"
+            } else {
+                "短视频 / 短剧 播完自动切换（付费解锁版）"
+            }
             textSize = 12f
             gravity = Gravity.CENTER
         }
         container.addView(subtitle, matchWrap())
+    }
+
+    /** 免费功能测试版说明卡：明确无付费、无授权、无联网，并给出测试步骤。 */
+    private fun addFreeTestCard() {
+        val card = card()
+        card.addView(sectionLabel("免费功能测试版"))
+
+        card.addView(TextView(this).apply {
+            text = "本版本为功能测试版：无需付费、无需激活码、无需联网、无需服务器；全部功能已解锁，仅供本人真机验证。"
+            textSize = 14f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "测试步骤：① 在系统设置里开启本应用的无障碍服务；② 打开下方「启用自动滑动」总开关；③ 选择模式与目标 App，然后进入短剧或短视频界面观察。"
+            textSize = 13f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "验证指标：下方「当前识别状态」会依次显示播放中 / 广告等待 / 可切换；「最近一次滑动」会记录触发原因与时间。"
+            textSize = 12f
+        }, matchWrap())
+
+        container.addView(card, matchWrap())
     }
 
     /** 未授权时的激活区，激活码由服务端校验。 */
@@ -1083,7 +1118,11 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.3.0（付费入口前置 · 服务地址内置）"
+            text = if (ServerConfig.FREE_TEST_BUILD) {
+                "版本 1.4.0-test（免费功能测试版 · 无付费与授权）"
+            } else {
+                "版本 1.4.0（付费版 · 服务地址内置）"
+            }
             textSize = 11f
         }, matchWrap())
 

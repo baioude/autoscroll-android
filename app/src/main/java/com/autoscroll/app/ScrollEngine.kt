@@ -184,10 +184,11 @@ class ScrollEngine(
      * - 正片播放期间 ticker 不做超时兜底滑动，避免打断剧情。
      */
     private fun onDramaEvent(texts: List<String>, root: AccessibilityNodeInfo?) {
-        val joined = normalizeTexts(texts).joinToString(separator = " ")
+        val normalized = normalizeTexts(texts)
+        val joined = normalized.joinToString(separator = " ")
         val countdownHit = joined.isNotEmpty() &&
             containsAny(joined, parseKeywords(prefs.adWaitKeywords))
-        val readyHit = joined.isNotEmpty() && isReadySignal(joined)
+        val readyHit = isReadySignal(normalized)
         val progressAtEnd = prefs.progressDetectEnabled && isProgressAtEnd(root)
 
         val newPhase = when {
@@ -307,15 +308,9 @@ class ScrollEngine(
                     doScroll("广告等待超时兜底（${timeout / 1000L} 秒未出现可上滑提示）")
                     adWaitStartedAt = 0L
                 }
-                // 免费测试版兜底：不少短剧 App 的文字由自定义 View 绘制，
-                // 无障碍树取不到任何文本，三态会永远停在 PLAYING 导致一次都不滑。
-                // 此时改为固定间隔滑动，保证装上就能看到效果；能读到文本时不启用。
-                if (ServerConfig.FREE_TEST_BUILD && dramaPhase == PHASE_PLAYING &&
-                    prefs.lastEventTextCount == 0 &&
-                    now - lastAutoScrollAt >= NO_TEXT_FALLBACK_INTERVAL_MS
-                ) {
-                    doScroll("文本不可读兜底：按 8 秒定时滑动")
-                }
+                // 正片播放期间（PHASE_PLAYING）不做任何定时兜底滑动。
+                // 曾有按固定间隔定时滑动的兜底逻辑，会在视频 / 正片没播完时强行划走、
+                // 严重影响观感，已移除；手势通道由首屏「立即滑动一次」自检验证。
             }
         }
     }
@@ -367,14 +362,18 @@ class ScrollEngine(
     }
 
     /**
-     * 可上滑信号：命中预置短语，或同时出现「上滑」类动作词与「下一集」类目标词。
+     * 可上滑信号：命中预置短语，或同一条文本内同时出现「上滑」类动作词与「下一集」类目标词。
      * 后一条用于适配文案变体；「7 秒后可继续看下一集」不含动作词，因此不会被误判。
+     * 组合判定按单条文本进行，避免跨节点拼接造成误判、在正片未播完时提前划走。
      */
-    private fun isReadySignal(joined: String): Boolean {
+    private fun isReadySignal(texts: List<String>): Boolean {
+        val joined = texts.joinToString(separator = " ")
         if (containsAny(joined, parseKeywords(prefs.readyKeywords))) return true
-        val hasAction = parseKeywords("上滑,上划,上拉,向上滑,滑动").any { joined.contains(it) }
-        val hasTarget = parseKeywords("下一集,下集,继续看,继续观看").any { joined.contains(it) }
-        return hasAction && hasTarget
+        val actions = parseKeywords("上滑,上划,上拉,向上滑,滑动")
+        val targets = parseKeywords("下一集,下集,继续看,继续观看")
+        return texts.any { text ->
+            actions.any { text.contains(it) } && targets.any { text.contains(it) }
+        }
     }
 
     /**
@@ -475,7 +474,6 @@ class ScrollEngine(
         private const val MIN_INTERVAL_SECONDS = 3
         private const val MIN_SMART_WAIT_SECONDS = 10
         private const val MIN_AD_WAIT_TIMEOUT_SECONDS = 30
-        private const val NO_TEXT_FALLBACK_INTERVAL_MS = 8000L
         private const val PROGRESS_END_RATIO = 0.97f
         private const val MAX_TREE_DEPTH = 12
         private const val MAX_TEXT_COUNT = 120

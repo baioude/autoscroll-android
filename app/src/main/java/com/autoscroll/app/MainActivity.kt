@@ -186,12 +186,12 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版本已零配置：无需启用目标 App、无需保存、无需选包名，总开关默认已打开。只需在「设置 → 无障碍」里开启本应用的服务，然后打开任意短剧或短视频 App 即可自动上滑。"
+            text = "本版本已零配置：无需启用目标 App、无需保存、无需选包名，总开关默认已打开。只需在「设置 → 无障碍」里开启本应用的服务，然后打开任意短剧或短视频 App，等广告播完 / 本条播放结束时会自动上滑。"
             textSize = 13f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "若目标 App 的文字是自定义绘制、无障碍读不到，会自动启用「每 8 秒定时滑动」兜底，确保能滑；能读到文字时仍按短剧三态（正片/广告中不滑、广告播完才滑）。"
+            text = "本版只在广告播完 / 本条播放结束时自动上滑，视频播放中绝不打断；即使目标 App 画面读不到文字，也不会定时强行划走。识别到「上滑继续看下一集」等提示才触发一次。"
             textSize = 12f
         }, matchWrap())
 
@@ -1150,9 +1150,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.4.1-test（免费功能测试版 · 无付费与授权）"
+                "版本 1.4.2-test（免费功能测试版 · 无付费与授权）"
             } else {
-                "版本 1.4.1（付费版 · 服务地址内置）"
+                "版本 1.4.2（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())

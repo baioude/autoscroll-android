@@ -175,12 +175,14 @@ class ScrollEngine(
     }
 
     /**
-     * 短剧广告模式核心：三态判定，优先级为「倒计时 > 可上滑 > 进度条到底 > 正片」。
+     * 短剧广告模式核心：三态判定，优先级为「可上滑 > 倒计时 > 进度条到底 > 正片」。
      *
      * 关键取舍：
-     * - 判定前剔除「免广告」等常驻按钮文字，否则「广告」二字在三个界面都存在，会把
-     *   「上滑继续看下一集」也误判成广告态，导致永远不滑动。
-     * - 使用「秒后」这类倒计时文案而不是裸「广告」来判断广告中，避免误伤。
+     * - 可上滑提示优先级最高：出现「上滑继续观看短剧」这类明确动作指令，就代表广告
+     *   已经结束、可以翻下一集，无论此前是否经历过倒计时态。部分广告流程不播倒计时，
+     *   直接给出可上滑提示；若让倒计时优先，会被残留的「秒后」「观看广告」文字压住而永不滑动。
+     * - 判定前剔除「免广告」等常驻按钮文字，否则「广告」二字在三个界面都存在，会误判。
+     * - 「7 秒后可继续看下一集」不含动作词，不会被当成可上滑信号，仍正确进入等待态。
      * - 正片播放期间 ticker 不做超时兜底滑动，避免打断剧情。
      */
     private fun onDramaEvent(texts: List<String>, root: AccessibilityNodeInfo?) {
@@ -192,16 +194,17 @@ class ScrollEngine(
         val progressAtEnd = prefs.progressDetectEnabled && isProgressAtEnd(root)
 
         val newPhase = when {
-            // 图一「1秒后进入广告」、图二「7 秒后可继续看下一集」：等待，绝不滑动。
-            countdownHit -> PHASE_AD_WAITING
-            // 图三「上滑继续看下一集」：唯一允许上滑的时机。
+            // 唯一允许上滑的时机：「上滑继续看下一集」「上滑继续观看短剧」等明确提示。
+            // 不要求先经历倒计时态，兼容「广告播完直接出提示」的流程。
             readyHit -> PHASE_READY
+            // 「1秒后进入广告」「7 秒后可继续看下一集」：等待，绝不滑动。
+            countdownHit -> PHASE_AD_WAITING
             // 正片底部进度条走到最后，视为即将进入广告，进入等待态。
             progressAtEnd -> PHASE_AD_WAITING
             else -> PHASE_PLAYING
         }
         setDramaPhase(newPhase, progressAtEnd)
-        tryScrollForReady("短剧广告：识别到「上滑继续看下一集」")
+        tryScrollForReady("短剧广告：识别到可上滑提示")
     }
 
     /** 更新三态、维护边沿锁存与界面状态标签。 */
@@ -225,7 +228,7 @@ class ScrollEngine(
             PHASE_AD_WAITING ->
                 if (progressAtEnd) "进度条到底 / 广告中：等待可上滑提示（不滑动）"
                 else "广告倒计时中：等待播完（不滑动）"
-            PHASE_READY -> "广告已播完：可上滑下一集"
+            PHASE_READY -> "可上滑：继续观看 / 下一集"
             else -> "正片播放中（不滑动）"
         }
         if (label != lastPhaseLabel) {
@@ -295,7 +298,7 @@ class ScrollEngine(
             AppTargets.MODE_DRAMA -> {
                 // READY 复查：防止某些机型没抛 windowContentChanged 事件导致漏滑。
                 if (dramaPhase == PHASE_READY) {
-                    tryScrollForReady("短剧广告：识别到「上滑继续看下一集」（定时复查）")
+                    tryScrollForReady("短剧广告：识别到可上滑提示（定时复查）")
                     return
                 }
                 // 只有「广告等待态」才有超时兜底。默认 180 秒，足以覆盖常见激励广告，
@@ -362,15 +365,18 @@ class ScrollEngine(
     }
 
     /**
-     * 可上滑信号：命中预置短语，或同一条文本内同时出现「上滑」类动作词与「下一集」类目标词。
-     * 后一条用于适配文案变体；「7 秒后可继续看下一集」不含动作词，因此不会被误判。
-     * 组合判定按单条文本进行，避免跨节点拼接造成误判、在正片未播完时提前划走。
+     * 可上滑信号：命中预置短语，或同一条文本内同时出现「上滑」类动作词与「下一集 / 短剧」类目标词。
+     * 「7 秒后可继续看下一集」不含动作词，因此不会被误判。
+     * 预置短语额外对去空格的整窗串匹配一次，兼容 App 把「上滑」「继续观看短剧」拆成多个节点的情况；
+     * 组合判定仍严格按单条文本进行，避免「上滑查看更多」+「继续观看」被拼接误判、提前划走正片。
      */
     private fun isReadySignal(texts: List<String>): Boolean {
         val joined = texts.joinToString(separator = " ")
-        if (containsAny(joined, parseKeywords(prefs.readyKeywords))) return true
-        val actions = parseKeywords("上滑,上划,上拉,向上滑,滑动")
-        val targets = parseKeywords("下一集,下集,继续看,继续观看")
+        val compact = joined.replace(" ", "")
+        val phrases = parseKeywords(prefs.readyKeywords)
+        if (containsAny(joined, phrases) || containsAny(compact, phrases)) return true
+        val actions = parseKeywords("上滑,上划,上拉,向上滑,向上滑动,往上滑,滑动")
+        val targets = parseKeywords("下一集,下集,继续看,继续观看,短剧,剧集")
         return texts.any { text ->
             actions.any { text.contains(it) } && targets.any { text.contains(it) }
         }
@@ -468,7 +474,7 @@ class ScrollEngine(
         private const val COOLDOWN_MS = 1500L
         private const val AD_FRESH_MS = 4000L
         private const val MIN_SMART_DWELL_MS = 4000L
-        private const val MIN_DRAMA_DWELL_MS = 2500L
+        private const val MIN_DRAMA_DWELL_MS = 1000L
         private const val READY_RETRY_MS = 15000L
         private const val MAX_READY_RETRIES = 1
         private const val MIN_INTERVAL_SECONDS = 3

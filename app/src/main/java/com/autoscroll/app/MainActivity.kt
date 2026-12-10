@@ -191,7 +191,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版只在广告播完 / 本条播放结束时自动上滑，视频播放中绝不打断；即使目标 App 画面读不到文字，也不会定时强行划走。识别到「上滑继续看下一集」等提示才触发一次。"
+            text = "本版只在出现「上滑继续看下一集 / 上滑继续观看短剧」等提示时自动上滑，视频播放中绝不打断；不要求先出现读秒倒计时，直接出提示也能滑。即使画面读不到文字，也不会定时强行划走。"
             textSize = 12f
         }, matchWrap())
 
@@ -1150,9 +1150,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.4.2-test（免费功能测试版 · 无付费与授权）"
+                "版本 1.4.3-test（免费功能测试版 · 无付费与授权）"
             } else {
-                "版本 1.4.2（付费版 · 服务地址内置）"
+                "版本 1.4.3（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())

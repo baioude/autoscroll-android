@@ -31,11 +31,11 @@ object AppProfiles {
     val ALL: List<Profile> = listOf(
         Profile(
             KEY_HONGGUO_DRAMA, "红果免费短剧", MODE_DRAMA_READY, "com.phoenix.read",
-            "视频下方出现「上滑继续观看短剧」时，自动向上滑动一次"
+            "出现「上滑继续观看短剧」提示条时自动向上滑动（本版用截屏图像识别，不读文字）"
         ),
         Profile(
             KEY_HONGGUO_COMIC, "红果免费漫剧", MODE_DRAMA_READY, "com.kylin.read",
-            "与短剧相同：视频下方出现上滑提示时自动向上滑动一次"
+            "与短剧相同：出现上滑提示条时自动向上滑动（截屏图像识别）"
         ),
         Profile(
             KEY_DOUYIN, "抖音", MODE_DOUYIN_PROGRESS, "com.ss.android.ugc.aweme",

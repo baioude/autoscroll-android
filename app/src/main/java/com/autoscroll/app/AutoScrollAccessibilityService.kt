@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
@@ -32,6 +33,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     private lateinit var licenseManager: LicenseManager
     private lateinit var engine: ScrollEngine
     private var profileEngine: ProfileEngine? = null
+    private var visualScanController: VisualScanController? = null
     private val handler = Handler(Looper.getMainLooper())
     private var screenReceiver: BroadcastReceiver? = null
 
@@ -61,6 +63,16 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             val pe = ProfileEngine(prefs, this)
             profileEngine = pe
             activeProfileEngine = pe
+            // 1.6.0-test：装载提示条模板并接上「截屏 → 图像识别 → 上滑」链路。
+            val detector = ZnccTemplateDetector.fromAssets(this)
+            val controller = VisualScanController(
+                this, prefs, detector, handler,
+                onHit = { score -> pe.onVisualHit(score) },
+                onMiss = { pe.onVisualMiss() },
+                onPipelineChanged = { ok -> pe.setVisualPipelineAvailable(ok) }
+            )
+            visualScanController = controller
+            activeVisualScanController = controller
         }
 
         val filter = IntentFilter().apply {
@@ -90,8 +102,15 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     }
 
     private fun onScreenState(on: Boolean) {
+        visualScanController?.setScreenOn(on)
         if (ServerConfig.FREE_TEST_BUILD) {
-            if (on) profileEngine?.startActionLoop() else profileEngine?.stopActionLoop()
+            if (on) {
+                profileEngine?.startActionLoop()
+                visualScanController?.start()
+            } else {
+                profileEngine?.stopActionLoop()
+                visualScanController?.stop()
+            }
         } else {
             engine.onScreenStateChanged(on)
         }
@@ -113,6 +132,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         if (ServerConfig.FREE_TEST_BUILD) {
             profileEngine?.startActionLoop()
             if (prefs.timedFallbackEnabled) profileEngine?.startFallback()
+            // 截屏能力只在服务真正连接后可用，故在此启动识别循环。
+            visualScanController?.start()
         } else if (licenseManager.isLicensed) {
             engine.start()
         } else {
@@ -249,11 +270,15 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     override fun onInterrupt() {
         engine.stop()
         profileEngine?.stopActionLoop()
+        visualScanController?.stop()
     }
 
     override fun onDestroy() {
         engine.stop()
         profileEngine?.stopActionLoop()
+        visualScanController?.shutdown()
+        visualScanController = null
+        activeVisualScanController = null
         markConnected(false)
         screenReceiver?.let {
             try {
@@ -370,6 +395,26 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         /** 四个固定 App 的专属引擎，供界面启停汽水音乐动作循环。 */
         @Volatile
         private var activeProfileEngine: ProfileEngine? = null
+
+        /** 图像识别调度器，供界面查询实现信息与发起一次自检。 */
+        @Volatile
+        private var activeVisualScanController: VisualScanController? = null
+
+        /** 系统是否具备无障碍截屏能力（Android 11 / API 30 起）。 */
+        fun isVisualSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+        /** 首屏展示的检测实现说明；服务未启动时给出可读占位文案。 */
+        fun visualTemplateInfo(): String =
+            activeVisualScanController?.detectorInfo ?: "服务启动后加载模板（408×56 提示条）"
+
+        /** 首屏「立即识别一次」按钮：手动发起一帧截屏识别。 */
+        fun requestVisualScan(): Boolean =
+            activeVisualScanController?.requestOnce() ?: false
+
+        /** 界面调整灵敏度后立即同步给检测器。 */
+        fun applyVisualThreshold() {
+            activeVisualScanController?.applyThreshold()
+        }
 
         fun startActionLoop(): Boolean {
             val pe = activeProfileEngine ?: return false

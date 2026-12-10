@@ -1,0 +1,300 @@
+package com.autoscroll.app
+
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.annotation.TargetApi
+import android.graphics.Bitmap
+import android.hardware.HardwareBuffer
+import android.os.Build
+import android.os.Handler
+import android.os.SystemClock
+import android.view.Display
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 屏幕截图 + 图像识别的调度器与判定状态机。
+ *
+ * 用固定间隔的独立循环驱动，而不是挂在无障碍事件上：短剧把提示条画成图片 /
+ * 自绘文字时往往不会发 TYPE_WINDOW_CONTENT_CHANGED，只靠事件会漏检。
+ *
+ * 线程模型：takeScreenshot 的回调与像素计算都在单线程后台 Executor 上完成，
+ * 只在需要派发手势、更新引擎状态时切回主线程 Handler。
+ *
+ * 状态机（原型 ALGO_SPEC.md §5）：连续 2 次命中才滑、释放阈值 0.64 滞回、
+ * 滑动后 7 秒冷却期完全跳过取帧，防止同一提示条连滑或打断正片。
+ */
+class VisualScanController(
+    private val service: AccessibilityService,
+    private val prefs: Prefs,
+    private val detector: VisualDetector?,
+    private val mainHandler: Handler,
+    private val onHit: (Float) -> Unit,
+    private val onMiss: () -> Unit,
+    private val onPipelineChanged: (Boolean) -> Unit
+) {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val capturing = AtomicBoolean(false)
+    private var running = false
+
+    // 用单调时钟，避免用户改系统时间 / NTP 校时导致节流停摆或突发连拍。
+    private var lastScanElapsed = 0L
+    private var lastSwipeElapsed = 0L
+    private var consecutiveHits = 0
+    private var latched = false
+    private var blackFrameStreak = 0
+    private var pipelineOk = true
+    private var screenOn = true
+
+    /** 由界面开关控制；关闭时循环空转，不截屏。 */
+    @Volatile
+    var enabled: Boolean = true
+
+    val isSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && detector?.isReady == true
+
+    /** 给主界面显示的检测实现说明。 */
+    val detectorInfo: String
+        get() = detector?.templateInfo ?: "模板未加载"
+
+    private val loop = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if (shouldScan()) performScan()
+            mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+        }
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        mainHandler.removeCallbacks(loop)
+        mainHandler.postDelayed(loop, START_DELAY_MS)
+    }
+
+    fun stop() {
+        running = false
+        mainHandler.removeCallbacks(loop)
+        // 服务重启 / 息屏后不残留旧的状态机，避免下一条提示一直被 latched 挡住。
+        consecutiveHits = 0
+        latched = false
+        blackFrameStreak = 0
+    }
+
+    /** 界面改动阈值后立即作用于下一帧；detector 是唯一判定点。 */
+    fun applyThreshold() {
+        detector?.hitThreshold = prefs.visualThresholdPermille / 1000f
+    }
+
+    fun setScreenOn(on: Boolean) {
+        screenOn = on
+        if (!on) blackFrameStreak = 0
+    }
+
+    /** 界面「立即识别一次」：延迟执行，给用户时间切回短剧画面；结果写入诊断卡。 */
+    fun requestOnce(delayMillis: Long = ONCE_DELAY_MS): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            prefs.lastVisualStatus = "系统版本低于 Android 11，不支持截屏"
+            prefs.lastVisualAtMillis = System.currentTimeMillis()
+            return false
+        }
+        if (detector == null || !detector.isReady) {
+            prefs.lastVisualStatus = "图像模板未就绪"
+            prefs.lastVisualAtMillis = System.currentTimeMillis()
+            return false
+        }
+        mainHandler.postDelayed({ performScan(force = true) }, delayMillis)
+        return true
+    }
+
+    private fun shouldScan(): Boolean {
+        if (!isSupported || !enabled || !screenOn) return false
+        if (!prefs.visualDetectEnabled || !prefs.masterEnabled || prefs.paused) return false
+        val dramaOn = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||
+            prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_COMIC)
+        if (!dramaOn) return false
+        if (!isRealForeground(prefs.foregroundPackage)) return false
+        // 滑动后冷却期完全跳过取帧：省电，也避免滑后立即又命中残留帧。
+        if (SystemClock.elapsedRealtime() - lastSwipeElapsed < SWIPE_COOLDOWN_MS) return false
+        return SystemClock.elapsedRealtime() - lastScanElapsed >= SCAN_INTERVAL_MS
+    }
+
+    /**
+     * 只排除桌面 / 系统 / 输入法 / 本 App 自身；不做包名精确匹配。
+     * 1.5.0 的教训：渠道包名与窗口抢占会让精确匹配必然失配，进而一次都不工作。
+     */
+    private fun isRealForeground(pkg: String): Boolean {
+        if (pkg.isEmpty() || pkg == service.packageName) return false
+        if (pkg == "android" || pkg.startsWith("com.android.systemui")) return false
+        if (pkg.startsWith("com.android.inputmethod") || pkg.contains("inputmethod")) return false
+        if (pkg.contains("launcher")) return false
+        return true
+    }
+
+    private fun performScan(force: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            applyStatus("系统版本低于 Android 11，不支持截屏", pipelineOk = false)
+            return
+        }
+        val det = detector
+        if (det == null || !det.isReady) {
+            applyStatus("图像模板未就绪", pipelineOk = false)
+            return
+        }
+        // 并发保护对所有路径生效（含界面手动自检）：同一时刻只允许一帧在飞。
+        if (!capturing.compareAndSet(false, true)) return
+        lastScanElapsed = SystemClock.elapsedRealtime()
+        // 每帧同步一次界面阈值，用户改完立刻生效，无需重启服务。
+        det.hitThreshold = prefs.visualThresholdPermille / 1000f
+        captureFrame(det)
+    }
+
+    /**
+     * API 30+ 截屏入口。ScreenshotResult / HardwareBuffer 只出现在这个带注解的
+     * 方法体（含其中的匿名回调）内，minSdk 24 的低版本不会加载这些类。
+     */
+    @TargetApi(Build.VERSION_CODES.R)
+    @SuppressLint("NewApi")
+    private fun captureFrame(det: VisualDetector) {
+        try {
+            service.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                executor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        var hwBmp: Bitmap? = null
+                        var swBmp: Bitmap? = null
+                        try {
+                            val buffer: HardwareBuffer = result.hardwareBuffer
+                            hwBmp = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            val res = if (swBmp != null) {
+                                det.detect(swBmp)
+                            } else {
+                                DetectionResult(false, 0f, 0, 0, "截屏位图转换失败")
+                            }
+                            onFrame(res)
+                        } catch (e: Throwable) {
+                            applyStatus("截屏处理异常：${e.javaClass.simpleName}", pipelineOk = false)
+                        } finally {
+                            hwBmp?.recycle()
+                            swBmp?.recycle()
+                            try {
+                                result.hardwareBuffer.close()
+                            } catch (ignored: Throwable) {
+                            }
+                            capturing.set(false)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        capturing.set(false)
+                        when (errorCode) {
+                            ERR_SECURE_WINDOW -> {
+                                blackFrameStreak = BLACK_FRAMES_TO_DEGRADE
+                                applyStatus(
+                                    "当前页面启用了防截屏保护（FLAG_SECURE），已切回文字判定 / 定时兜底",
+                                    pipelineOk = false
+                                )
+                            }
+                            ERR_NO_ACCESS -> applyStatus(
+                                "无障碍服务缺少截屏能力：请关闭再重新开启无障碍服务",
+                                pipelineOk = false
+                            )
+                            ERR_INTERVAL_SHORT ->
+                                lastScanElapsed = SystemClock.elapsedRealtime()
+                            else -> applyStatus("截屏失败（错误码 $errorCode）", pipelineOk = false)
+                        }
+                    }
+                }
+            )
+        } catch (e: Throwable) {
+            capturing.set(false)
+            applyStatus("无法发起截屏：${e.javaClass.simpleName}", pipelineOk = false)
+        }
+    }
+
+    /** 单帧结果 → 诊断 + 状态机。运行在后台 Executor 线程。 */
+    private fun onFrame(res: DetectionResult) {
+        prefs.lastVisualScorePermille = (res.score * 1000).toInt().coerceIn(0, 1000)
+        prefs.lastVisualHit = res.hit
+        prefs.lastVisualAtMillis = System.currentTimeMillis()
+        prefs.visualScanCount = prefs.visualScanCount + 1
+        prefs.lastVisualScale = res.scale
+
+        if (res.nearlyBlack) {
+            blackFrameStreak++
+            if (blackFrameStreak >= BLACK_FRAMES_TO_DEGRADE) {
+                prefs.lastVisualStatus =
+                    "截图连续全黑：可能防截屏 / 息屏，已切回文字判定 / 定时兜底"
+                postPipeline(false)
+            } else {
+                prefs.lastVisualStatus = "截图近乎全黑（${blackFrameStreak}/3 帧确认中）"
+            }
+            return
+        }
+        blackFrameStreak = 0
+        prefs.lastVisualStatus = res.reason
+        postPipeline(true)
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSwipeElapsed < SWIPE_COOLDOWN_MS) return
+
+        // detector 是唯一判定点：阈值只从 VisualDetector 一处读取，避免真机标定时
+        // 出现「界面调了阈值但状态机没跟着变」的阈值来源分裂。
+        if (res.hit) {
+            consecutiveHits++
+            if (consecutiveHits >= CONSECUTIVE_HITS && !latched) {
+                consecutiveHits = 0
+                latched = true
+                lastSwipeElapsed = now
+                val score = res.score
+                mainHandler.post { onHit(score) }
+                prefs.lastVisualStatus = "连续 ${CONSECUTIVE_HITS} 次命中，已触发上滑（相似度 ${(score * 100).toInt()}%）"
+            } else {
+                prefs.lastVisualStatus = "命中 ${consecutiveHits}/2 次，等待确认（相似度 ${(res.score * 100).toInt()}%）"
+            }
+        } else if (res.released) {
+            // 滞回：分数跌破由 detector 派生的释放阈值才解锁，避免阈值附近抖动。
+            // 释放线不在此处硬编码，真机标定改 detector 阈值时不会分裂。
+            consecutiveHits = 0
+            latched = false
+            mainHandler.post { onMiss() }
+        } else {
+            prefs.lastVisualStatus = "未达命中阈值（相似度 ${(res.score * 100).toInt()}%）"
+        }
+    }
+
+    private fun postPipeline(ok: Boolean) {
+        if (pipelineOk == ok) return
+        pipelineOk = ok
+        mainHandler.post { onPipelineChanged(ok) }
+    }
+
+    private fun applyStatus(status: String, pipelineOk: Boolean) {
+        prefs.lastVisualAtMillis = System.currentTimeMillis()
+        prefs.lastVisualStatus = status
+        postPipeline(pipelineOk)
+    }
+
+    fun shutdown() {
+        stop()
+        executor.shutdownNow()
+        detector?.close()
+    }
+
+    companion object {
+        const val SCAN_INTERVAL_MS = 1800L
+        private const val START_DELAY_MS = 1200L
+        const val ONCE_DELAY_MS = 3000L
+
+        private const val CONSECUTIVE_HITS = 2
+        private const val SWIPE_COOLDOWN_MS = 7000L
+        private const val BLACK_FRAMES_TO_DEGRADE = 3
+
+        // 用字面量，避免低版本引用 API 34 才有的常量。
+        private const val ERR_INTERVAL_SHORT = 3
+        private const val ERR_NO_ACCESS = 2
+        private const val ERR_SECURE_WINDOW = 6
+    }
+}

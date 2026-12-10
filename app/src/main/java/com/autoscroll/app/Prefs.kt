@@ -215,6 +215,59 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_TIMED_FALLBACK_SECONDS, 30)
         set(value) = sp.edit().putInt(KEY_TIMED_FALLBACK_SECONDS, value).apply()
 
+    /* ---------- 图像识别（免费功能测试版 · 1.6.0-test） ---------- */
+
+    /** 图像识别主开关：默认开启。命中「上滑继续观看短剧」提示条图像时自动上滑。 */
+    var visualDetectEnabled: Boolean
+        get() = sp.getBoolean(KEY_VISUAL_DETECT_ENABLED, true)
+        set(value) = sp.edit().putBoolean(KEY_VISUAL_DETECT_ENABLED, value).apply()
+
+    /**
+     * 兼容模式：同时保留旧的「下半区文字」判定。默认关闭。
+     * 用户明确要求改用图片检测，故文字判定不再是主路径；仅在截屏不可用时可手动开启。
+     */
+    var visualTextFallbackEnabled: Boolean
+        get() = sp.getBoolean(KEY_VISUAL_TEXT_FALLBACK, false)
+        set(value) = sp.edit().putBoolean(KEY_VISUAL_TEXT_FALLBACK, value).apply()
+
+    /** 最近一次图像匹配得分（千分制，0~1000），便于界面显示与阈值排查。 */
+    var lastVisualScorePermille: Int
+        get() = sp.getInt(KEY_LAST_VISUAL_SCORE, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_VISUAL_SCORE, value).apply()
+
+    /** 最近一次图像识别是否命中提示条。 */
+    var lastVisualHit: Boolean
+        get() = sp.getBoolean(KEY_LAST_VISUAL_HIT, false)
+        set(value) = sp.edit().putBoolean(KEY_LAST_VISUAL_HIT, value).apply()
+
+    /** 最近一次完成图像识别的时间（毫秒）。 */
+    var lastVisualAtMillis: Long
+        get() = sp.getLong(KEY_LAST_VISUAL_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_VISUAL_AT, value).apply()
+
+    /** 最近一次图像识别的状态说明（成功 / 失败原因 / 系统不支持等），供首屏诊断显示。 */
+    var lastVisualStatus: String
+        get() = sp.getString(KEY_LAST_VISUAL_STATUS, "尚未检测") ?: "尚未检测"
+        set(value) = sp.edit().putString(KEY_LAST_VISUAL_STATUS, value).apply()
+
+    /** 累计完成图像识别次数，用于确认截屏循环确实在跑。 */
+    var visualScanCount: Int
+        get() = sp.getInt(KEY_VISUAL_SCAN_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_VISUAL_SCAN_COUNT, value).apply()
+
+    /**
+     * 图像识别命中阈值（千分制，400~950），默认 720 即 0.72。
+     * 真机标定时用户可直接在界面调整，无需重新发版。
+     */
+    var visualThresholdPermille: Int
+        get() = sp.getInt(KEY_VISUAL_THRESHOLD, 720).coerceIn(400, 950)
+        set(value) = sp.edit().putInt(KEY_VISUAL_THRESHOLD, value.coerceIn(400, 950)).apply()
+
+    /** 最近一次真实命中窗口的模板尺度；-1 表示无有效窗口。 */
+    var lastVisualScale: Float
+        get() = sp.getFloat(KEY_LAST_VISUAL_SCALE, -1f)
+        set(value) = sp.edit().putFloat(KEY_LAST_VISUAL_SCALE, value).apply()
+
     /* ---------- 四个固定 App 的专属配置（免费功能测试版） ---------- */
 
     /** 某个固定 App 的包名；默认用查证过的官方包名，高级设置里可覆盖。 */
@@ -377,6 +430,15 @@ class Prefs(context: Context) {
         private const val KEY_LAST_GESTURE_OK = "last_gesture_ok"
         private const val KEY_TIMED_FALLBACK_ENABLED = "timed_fallback_enabled"
         private const val KEY_TIMED_FALLBACK_SECONDS = "timed_fallback_seconds"
+        private const val KEY_VISUAL_DETECT_ENABLED = "visual_detect_enabled"
+        private const val KEY_VISUAL_TEXT_FALLBACK = "visual_text_fallback"
+        private const val KEY_LAST_VISUAL_SCORE = "last_visual_score"
+        private const val KEY_LAST_VISUAL_HIT = "last_visual_hit"
+        private const val KEY_LAST_VISUAL_AT = "last_visual_at"
+        private const val KEY_LAST_VISUAL_STATUS = "last_visual_status"
+        private const val KEY_VISUAL_SCAN_COUNT = "visual_scan_count"
+        private const val KEY_VISUAL_THRESHOLD = "visual_threshold"
+        private const val KEY_LAST_VISUAL_SCALE = "last_visual_scale"
         private const val KEY_PROFILE_PACKAGE = "profile_package"
         private const val KEY_PROFILE_ENABLED = "profile_enabled"
         private const val KEY_MARKERS_JSON = "markers_json"

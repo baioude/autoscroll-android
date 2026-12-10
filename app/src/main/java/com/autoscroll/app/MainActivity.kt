@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private var liveJudgeText: TextView? = null
     private var liveGestureText: TextView? = null
     private var liveSwitchText: TextView? = null
+    private var liveVisualText: TextView? = null
     private var serverStatusText: TextView? = null
     private var licenseStatusText: TextView? = null
     private var paymentStatusText: TextView? = null
@@ -147,6 +148,7 @@ class MainActivity : Activity() {
         liveJudgeText = null
         liveGestureText = null
         liveSwitchText = null
+        liveVisualText = null
         serverStatusText = null
         licenseStatusText = null
         paymentStatusText = null
@@ -155,6 +157,7 @@ class MainActivity : Activity() {
             // 免费测试版首屏只保留四个固定 App 的对应功能，不再让用户配置关键词 / 模式 / 目标启用。
             addFreeTestCard()
             addProfileCards()
+            addVisualDetectCard()
             addLiveDiagnosticCard()
             addPermissionCard()
             addQishuiCard()
@@ -208,12 +211,12 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版只做四件事，不需要配置关键词、模式或目标 App：红果免费短剧 / 红果免费漫剧检测到视频下方「上滑继续观看短剧」就上滑；抖音视频进度条结束后上滑；汽水音乐按你标记的点和动作序列循环执行。"
+            text = "本版只做四件事，不需要配置关键词、模式或目标 App：红果免费短剧 / 红果免费漫剧出现「上滑继续观看短剧」提示条时（本版改为看图片、不再读文字）自动上滑；抖音视频进度条结束后上滑；汽水音乐按你标记的点和动作序列循环执行。"
             textSize = 13f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "四个 App 下方各有「开启」大按钮，默认已开启；权限按钮就在首屏。第一次使用先点「打开无障碍设置」。本版已不再用包名做拦截，按行为判定：出现短剧上滑提示 / 视频进度条到底就滑。若仍不生效，看「实时识别」卡判断读没读到文字，必要时开启「定时兜底」。"
+            text = "四个 App 下方各有「开启」大按钮，默认已开启；权限按钮就在首屏。第一次使用先点「打开无障碍设置」。本版已不再用包名做拦截，也不再靠读文字判定短剧提示：系统周期性截屏，与你提供的提示条做图像特征匹配，命中就滑。若没生效，看「实时识别」卡第 ⑥ 行的相似度；必要时开启「兼容模式」或「定时兜底」。"
             textSize = 12f
         }, matchWrap())
 
@@ -295,6 +298,84 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 图像识别主卡（1.6.0-test）：不再靠读文字，而是周期性截屏、用提示条图像做特征匹配，
+     * 命中「上滑继续观看短剧」就上滑。提供「立即识别一次」让用户当场验证检测器是否工作。
+     */
+    private fun addVisualDetectCard() {
+        val card = card()
+        card.addView(sectionLabel("图像识别（本版主要判定方式）"))
+        card.addView(TextView(this).apply {
+            text = "本版已按你的要求改成看图片：系统每隔约 2 秒截一次屏，与你提供的「上滑继续观看短剧」提示条做图像特征匹配，命中就自动向上滑动。不再依赖无障碍能不能读到文字——短剧把提示画成图片 / 自绘文字也能识别。"
+            textSize = 13f
+        }, matchWrap())
+
+        val supported = AutoScrollAccessibilityService.isVisualSupported()
+        card.addView(TextView(this).apply {
+            text = if (supported) {
+                "系统截屏能力：支持 ✓（Android 11 及以上）\n检测实现：" +
+                    AutoScrollAccessibilityService.visualTemplateInfo()
+            } else {
+                "系统截屏能力：不支持 ✗（需 Android 11 及以上）\n已自动退回文字判定，可在下方开启「兼容模式」。"
+            }
+            textSize = 11f
+        }, matchWrap())
+
+        val mainSwitch = Switch(this).apply {
+            text = "启用图像识别（红果免费短剧 / 漫剧）"
+            isChecked = prefs.visualDetectEnabled
+        }
+        mainSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.visualDetectEnabled = checked
+            toast(if (checked) "图像识别已开启" else "图像识别已关闭")
+        }
+        card.addView(mainSwitch, matchWrap())
+
+        val compatSwitch = Switch(this).apply {
+            text = "兼容模式：同时用文字判定（默认关）"
+            isChecked = prefs.visualTextFallbackEnabled
+        }
+        compatSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.visualTextFallbackEnabled = checked
+            toast(if (checked) "已开启文字判定兼容模式" else "已关闭文字判定兼容模式")
+        }
+        card.addView(compatSwitch, matchWrap())
+
+        val scanButton = Button(this).apply { text = "立即识别一次（当前屏幕自检）" }
+        scanButton.setOnClickListener {
+            val ok = AutoScrollAccessibilityService.requestVisualScan()
+            toast(if (ok) "已发起一次截屏识别，看下方「实时识别」第 ⑥ 行的相似度" else "无障碍服务未连接，请先开启服务")
+        }
+        card.addView(scanButton, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "灵敏度标定（真机必看）：默认阈值 72%。若第 ⑥ 行显示「相似度 60% 但没滑」，说明提示条在真机上得分偏低，把阈值调到比它略低（如 55%）即可；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
+            textSize = 11f
+        }, matchWrap())
+
+        val thresholdInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((prefs.visualThresholdPermille / 10).toString())
+            hint = "命中阈值百分比（40~95）"
+            setSingleLine(true)
+        }
+        card.addView(thresholdInput, matchWrap())
+        val thresholdButton = Button(this).apply { text = "保存灵敏度" }
+        thresholdButton.setOnClickListener {
+            val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 72
+            prefs.visualThresholdPermille = pct * 10
+            AutoScrollAccessibilityService.applyVisualThreshold()
+            toast("命中阈值已设为 $pct%，下一帧生效")
+        }
+        card.addView(thresholdButton, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "自检用法：把手机停在出现「上滑继续观看短剧」的画面，回到本页点上方按钮，再看「实时识别」第 ⑥ 行。相似度接近或超过阈值就是命中；若显示「近乎全黑」，说明该 App 禁止截屏，请开启「兼容模式」或「定时兜底」。"
+            textSize = 11f
+        }, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /**
      * 实时识别诊断卡：把「读到什么 / 判定什么 / 手势成没成功」直接摆到首屏，
      * 不用拉到页脚、也不用截图，用户当场就能看出自动滑动卡在哪一环。
      */
@@ -312,10 +393,12 @@ class MainActivity : Activity() {
         card.addView(liveGestureText, matchWrap())
         liveSwitchText = TextView(this).apply { textSize = 12f }
         card.addView(liveSwitchText, matchWrap())
+        liveVisualText = TextView(this).apply { textSize = 12f }
+        card.addView(liveVisualText, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "判断方法：打开短剧广告页回到本页看这几行。若「下半区文字」为 0，" +
-                "说明该 App 把提示画成了图片 / 自绘文字，无障碍读不到 —— 请打开下方「定时兜底」。"
+            text = "判断方法：打开短剧广告页回到本页看这几行。图像识别看第 ⑥ 行的相似度与命中状态；" +
+                "若显示「近乎全黑」，说明该 App 禁止截屏，请开启「兼容模式」或下方「定时兜底」。"
             textSize = 11f
         }, matchWrap())
 
@@ -1578,7 +1661,7 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.5.2-test（免费功能测试版 · 行为判定 · 实时诊断 · 定时兜底）"
+                "版本 1.6.0-test（免费功能测试版 · 截屏图像识别 · 实时诊断 · 定时兜底）"
             } else {
                 "版本 1.5.2（付费版 · 服务地址内置）"
             }
@@ -1615,6 +1698,14 @@ class MainActivity : Activity() {
                     liveJudgeText?.text = "③ 本次判定：${prefs.lastJudgeText}"
                     liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ 手势派发：${if (prefs.lastGestureOk) "成功" else "未成功"}"
                     liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
+                    val vAgo = if (prefs.lastVisualAtMillis == 0L) "尚未"
+                    else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"
+                    val vScale = prefs.lastVisualScale
+                    val scaleText = if (vScale < 0f) "-" else String.format("%.2f", vScale)
+                    liveVisualText?.text = "⑥ 图像识别：$vAgo ｜ 相似度 " +
+                        "${prefs.lastVisualScorePermille / 10f}%（阈值 ${prefs.visualThresholdPermille / 10f}%）｜ " +
+                        "${if (prefs.lastVisualHit) "命中 ✓" else "未命中"} ｜ " +
+                        "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus}"
                 }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }

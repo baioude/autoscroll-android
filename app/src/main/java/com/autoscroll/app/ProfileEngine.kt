@@ -39,6 +39,19 @@ class ProfileEngine(
     private var loopRunning = false
     private var actionIndex = 0
     private var fallbackRunning = false
+    private var visualLatched = false
+
+    /**
+     * 图像识别链路当前是否可用（Android 11+ 且截屏未被 FLAG_SECURE 拦截）。
+     * 由无障碍服务在每次截屏后更新；不可用时自动退回文字判定，避免「一次都不滑」。
+     */
+    @Volatile
+    var visualPipelineAvailable: Boolean = false
+        private set
+
+    fun setVisualPipelineAvailable(value: Boolean) {
+        visualPipelineAvailable = value
+    }
 
     /** 一次快照里各行为的判定片段，最后合并成一行写入诊断，避免相互覆盖。 */
     private val judgeParts = ArrayList<String>()
@@ -98,12 +111,21 @@ class ProfileEngine(
         val douyinEnabled = prefs.isProfileEnabled(AppProfiles.KEY_DOUYIN)
 
         judgeParts.clear()
-        if (dramaEnabled) {
+        // 1.6.0-test：短剧 / 漫剧改为「看提示条图像」，不再以下半区文字为主判定。
+        // 只有两种情况才回退到文字判定：截屏链路不可用（低版本 / FLAG_SECURE），
+        // 或用户在「兼容模式」里主动打开。这样既满足「不再检测文字」，又不会
+        // 在截屏被系统拦截时彻底失效。
+        val textJudge = prefs.visualTextFallbackEnabled || !visualPipelineAvailable
+        if (dramaEnabled && textJudge) {
             handleDramaReady(lowerTexts)
+        } else if (dramaEnabled) {
+            readyLatched = false
+            judgeParts.add("短剧：由图像识别判定（文字判定已关闭）")
         } else {
             readyLatched = false
             judgeParts.add("短剧：已关闭")
         }
+        // 抖音走的是控件 RangeInfo（进度条），不是文字检测，按用户要求保留「只用进度条」。
         if (douyinEnabled) {
             handleProgress(roots)
         } else {
@@ -113,6 +135,29 @@ class ProfileEngine(
         // 合并写入，只在内容变化时落盘（无障碍事件很频繁）。
         val joined = judgeParts.joinToString(" ｜ ")
         if (prefs.lastJudgeText != joined) prefs.lastJudgeText = joined
+    }
+
+    /**
+     * 图像识别命中提示条时由无障碍服务回调。
+     * 边沿闩锁 + 冷却双保险：同一条提示只滑一次，不连滑、不打断正片。
+     */
+    fun onVisualHit(score: Float): Boolean {
+        if (!canSwipe() || visualLatched) return false
+        lastSwipeAt = System.currentTimeMillis()
+        val ok = sink.swipeUpCenter()
+        prefs.lastGestureOk = ok
+        prefs.lastScrollReason = if (ok) {
+            "短剧/漫剧：图像命中「上滑继续观看短剧」（相似度 ${(score * 100).toInt()}%）"
+        } else {
+            "短剧/漫剧：图像命中但手势派发失败，等待重试"
+        }
+        if (ok) visualLatched = true
+        return ok
+    }
+
+    /** 未命中时复位闩锁，下一条新提示才能再次触发上滑。 */
+    fun onVisualMiss() {
+        visualLatched = false
     }
 
     private fun handleDramaReady(lowerTexts: List<String>) {

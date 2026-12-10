@@ -145,6 +145,7 @@ class MainActivity : Activity() {
             // 免费测试版首屏只保留四个固定 App 的对应功能，不再让用户配置关键词 / 模式 / 目标启用。
             addFreeTestCard()
             addProfileCards()
+            addPermissionCard()
             addQishuiCard()
             addSimpleGlobalCard()
             addAdvancedSettingsCard()
@@ -200,7 +201,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "零配置：四个 App 的开关默认已打开，总开关也是开的。只需在「设置 → 无障碍」里开启本应用的服务即可。短剧只在视频下方出现提示时滑一次，播放中绝不打断；抖音读不到进度条就不滑，不做其它兜底。"
+            text = "四个 App 下方各有「开启」大按钮，默认已开启，可随时点它停用；权限按钮（打开无障碍设置 / 开启悬浮窗权限 / 常驻通知）就在首屏，不用进高级设置。第一次使用先点「打开无障碍设置」。短剧只在视频下方出现提示时滑一次，播放中绝不打断；抖音读不到进度条就不滑。"
             textSize = 12f
         }, matchWrap())
 
@@ -235,23 +236,42 @@ class MainActivity : Activity() {
                 textSize = 13f
             }, matchWrap())
 
-            val sw = Switch(this).apply {
-                text = "启用此 App 的自动操作"
-                isChecked = prefs.isProfileEnabled(profile.key)
+            val button = Button(this).apply {
+                textSize = 16f
+                setBackgroundColor(resources.getColor(R.color.primary, theme))
+                setTextColor(0xFFFFFFFF.toInt())
             }
-            sw.setOnCheckedChangeListener { _, checked ->
-                prefs.setProfileEnabled(profile.key, checked)
+            fun paintButton() {
+                val on = prefs.isProfileEnabled(profile.key)
+                button.text = if (on) "✓ 已开启 · 点击停用"
+                else "○ 未开启 · 点击开启「${profile.name}」"
+                button.alpha = if (on) 1.0f else 0.55f
+            }
+            paintButton()
+            button.setOnClickListener {
+                val next = !prefs.isProfileEnabled(profile.key)
+                prefs.setProfileEnabled(profile.key, next)
                 if (profile.mode == AppProfiles.MODE_TIMED_ACTIONS) {
-                    if (checked) AutoScrollAccessibilityService.startActionLoop()
+                    if (next) AutoScrollAccessibilityService.startActionLoop()
                     else AutoScrollAccessibilityService.stopActionLoop()
                 }
-                Toast.makeText(
-                    this@MainActivity,
-                    "${profile.name}：${if (checked) "已启用" else "已停用"}",
-                    Toast.LENGTH_SHORT
-                ).show()
+                paintButton()
+                if (next) {
+                    if (!AutoScrollAccessibilityService.isServiceConnected()) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "已开启。请在本页开启「自动滑动助手」的无障碍服务，再回来使用",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } else {
+                        Toast.makeText(this@MainActivity, "${profile.name} 已开启", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(this@MainActivity, "${profile.name} 已停用", Toast.LENGTH_SHORT).show()
+                }
             }
-            card.addView(sw, matchWrap())
+            card.addView(button, matchWrap())
 
             card.addView(TextView(this).apply {
                 text = "识别包名：${prefs.getProfilePackage(profile.key)}" +
@@ -468,7 +488,6 @@ class MainActivity : Activity() {
                     addKeywordCard()
                     addTargetsCard()
                     addCustomPackageCard()
-                    addPermissionCard()
                     renderTarget = container
                 }
                 inner.visibility = View.VISIBLE
@@ -1350,6 +1369,11 @@ class MainActivity : Activity() {
     private fun addPermissionCard() {
         val card = card()
         card.addView(sectionLabel("权限与常驻控制"))
+        card.addView(TextView(this).apply {
+            text = "首次使用：先点「打开无障碍设置」开启本 App 的无障碍服务；" +
+                "必要时再点「开启悬浮窗权限」。开启后回到上方四张卡片点「开启」。"
+            textSize = 12f
+        }, matchWrap())
 
         val accessibilityButton = Button(this).apply { text = "打开无障碍设置" }
         accessibilityButton.setOnClickListener {
@@ -1447,9 +1471,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.5.0-test（免费功能测试版 · 四个固定 App · 无付费与授权）"
+                "版本 1.5.1-test（免费功能测试版 · 四个固定 App · 开启按钮 · 无付费与授权）"
             } else {
-                "版本 1.5.0（付费版 · 服务地址内置）"
+                "版本 1.5.1（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())

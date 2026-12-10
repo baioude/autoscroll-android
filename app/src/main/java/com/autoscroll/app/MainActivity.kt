@@ -51,6 +51,11 @@ class MainActivity : Activity() {
     private var diagModeText: TextView? = null
     private var diagEventText: TextView? = null
     private var diagSampleText: TextView? = null
+    private var livePackageText: TextView? = null
+    private var liveLowerText: TextView? = null
+    private var liveJudgeText: TextView? = null
+    private var liveGestureText: TextView? = null
+    private var liveSwitchText: TextView? = null
     private var serverStatusText: TextView? = null
     private var licenseStatusText: TextView? = null
     private var paymentStatusText: TextView? = null
@@ -137,6 +142,11 @@ class MainActivity : Activity() {
         diagModeText = null
         diagEventText = null
         diagSampleText = null
+        livePackageText = null
+        liveLowerText = null
+        liveJudgeText = null
+        liveGestureText = null
+        liveSwitchText = null
         serverStatusText = null
         licenseStatusText = null
         paymentStatusText = null
@@ -145,9 +155,11 @@ class MainActivity : Activity() {
             // 免费测试版首屏只保留四个固定 App 的对应功能，不再让用户配置关键词 / 模式 / 目标启用。
             addFreeTestCard()
             addProfileCards()
+            addLiveDiagnosticCard()
             addPermissionCard()
             addQishuiCard()
             addSimpleGlobalCard()
+            addTimedFallbackCard()
             addAdvancedSettingsCard()
         } else {
             addPurchaseCard()          // 首屏：付费入口
@@ -201,7 +213,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "四个 App 下方各有「开启」大按钮，默认已开启，可随时点它停用；权限按钮（打开无障碍设置 / 开启悬浮窗权限 / 常驻通知）就在首屏，不用进高级设置。第一次使用先点「打开无障碍设置」。短剧只在视频下方出现提示时滑一次，播放中绝不打断；抖音读不到进度条就不滑。"
+            text = "四个 App 下方各有「开启」大按钮，默认已开启；权限按钮就在首屏。第一次使用先点「打开无障碍设置」。本版已不再用包名做拦截，按行为判定：出现短剧上滑提示 / 视频进度条到底就滑。若仍不生效，看「实时识别」卡判断读没读到文字，必要时开启「定时兜底」。"
             textSize = 12f
         }, matchWrap())
 
@@ -280,6 +292,101 @@ class MainActivity : Activity() {
             }, matchWrap())
             renderTarget.addView(card, matchWrap())
         }
+    }
+
+    /**
+     * 实时识别诊断卡：把「读到什么 / 判定什么 / 手势成没成功」直接摆到首屏，
+     * 不用拉到页脚、也不用截图，用户当场就能看出自动滑动卡在哪一环。
+     */
+    private fun addLiveDiagnosticCard() {
+        val card = card()
+        card.addView(sectionLabel("实时识别（没生效就看这里）"))
+
+        livePackageText = TextView(this).apply { textSize = 12f }
+        card.addView(livePackageText, matchWrap())
+        liveLowerText = TextView(this).apply { textSize = 12f }
+        card.addView(liveLowerText, matchWrap())
+        liveJudgeText = TextView(this).apply { textSize = 12f }
+        card.addView(liveJudgeText, matchWrap())
+        liveGestureText = TextView(this).apply { textSize = 12f }
+        card.addView(liveGestureText, matchWrap())
+        liveSwitchText = TextView(this).apply { textSize = 12f }
+        card.addView(liveSwitchText, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "判断方法：打开短剧广告页回到本页看这几行。若「下半区文字」为 0，" +
+                "说明该 App 把提示画成了图片 / 自绘文字，无障碍读不到 —— 请打开下方「定时兜底」。"
+            textSize = 11f
+        }, matchWrap())
+
+        val dumpButton = Button(this).apply { text = "查看当前屏幕读到的全部文字" }
+        dumpButton.setOnClickListener {
+            val sample = prefs.lastEventSample.ifEmpty { "（空）" }
+            val lower = prefs.lastLowerSample.ifEmpty { "（空）" }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("最近一次读到的文字")
+                .setMessage(
+                    "前台包名：${prefs.foregroundPackage.ifEmpty { "-" }}\n\n" +
+                        "全部文字样本（前 80 字）：\n$sample\n\n" +
+                        "视频下方文字（前 120 字）：\n$lower"
+                )
+                .setPositiveButton("知道了", null)
+                .show()
+        }
+        card.addView(dumpButton, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /**
+     * 定时兜底：默认关闭。短剧 / 漫剧常用自绘文字，无障碍读不到提示时，
+     * 用户可手动开启按固定间隔上滑。间隔默认 30 秒并可调，尽量不打断正片。
+     */
+    private fun addTimedFallbackCard() {
+        val card = card()
+        card.addView(sectionLabel("定时兜底（自动识别读不到文字时才开）"))
+        card.addView(TextView(this).apply {
+            text = "如果上方「实时识别」里下半区文字一直是 0，说明 App 把「上滑继续观看短剧」画成了图片，无障碍读不到。开启本开关后，会按你设定的秒数自动上滑一次。注意：它是固定间隔滑动，可能打断正片，不需要时请关掉。"
+            textSize = 12f
+        }, matchWrap())
+
+        val secondsInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(prefs.timedFallbackSeconds.toString())
+            hint = "间隔秒数（3~3600）"
+            setSingleLine(true)
+        }
+        card.addView(secondsInput, matchWrap())
+
+        val running = AutoScrollAccessibilityService.isTimedFallbackRunning()
+        val toggle = Button(this).apply {
+            text = if (running) "停止定时滑动" else "开启定时滑动"
+            if (running) alpha = 0.6f
+        }
+        toggle.setOnClickListener {
+            if (AutoScrollAccessibilityService.isTimedFallbackRunning()) {
+                prefs.timedFallbackEnabled = false
+                AutoScrollAccessibilityService.stopTimedFallback()
+                toast("定时滑动已停止")
+            } else {
+                val secs = secondsInput.text.toString().toIntOrNull()?.coerceIn(3, 3600) ?: 30
+                prefs.timedFallbackSeconds = secs
+                prefs.timedFallbackEnabled = true
+                val ok = AutoScrollAccessibilityService.startTimedFallback()
+                toast(if (ok) "已开启：每 $secs 秒上滑一次" else "无障碍服务未连接，请先开启服务")
+            }
+            render()
+        }
+        card.addView(toggle, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "当前状态：${if (running) "运行中（每 ${prefs.timedFallbackSeconds} 秒一次）" else "已停止"}"
+            textSize = 11f
+        }, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
     }
 
     /** 汽水音乐：屏幕取点 + 动作序列 + 循环启停。 */
@@ -1471,9 +1578,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.5.1-test（免费功能测试版 · 四个固定 App · 开启按钮 · 无付费与授权）"
+                "版本 1.5.2-test（免费功能测试版 · 行为判定 · 实时诊断 · 定时兜底）"
             } else {
-                "版本 1.5.1（付费版 · 服务地址内置）"
+                "版本 1.5.2（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())
@@ -1501,6 +1608,13 @@ class MainActivity : Activity() {
                     diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
                     diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 应用窗口 ${prefs.lastEventWindowCount} 个 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
                     diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字）" }}"
+                    val connected = isAccessibilityEnabled()
+                    val fg = prefs.foregroundPackage.ifEmpty { "-" }
+                    livePackageText?.text = "① 前台：$fg ｜ 无障碍：${if (connected) "已连接" else "未连接（去开服务）"}"
+                    liveLowerText?.text = "② 读到文字 ${prefs.lastEventTextCount} 条 ｜ 下半区 ${prefs.lastLowerTextCount} 条 ｜ 窗口 ${prefs.lastEventWindowCount} 个"
+                    liveJudgeText?.text = "③ 本次判定：${prefs.lastJudgeText}"
+                    liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ 手势派发：${if (prefs.lastGestureOk) "成功" else "未成功"}"
+                    liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
                 }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }

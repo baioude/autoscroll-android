@@ -19,11 +19,14 @@ interface GestureSink {
 }
 
 /**
- * 四个固定 App 的专属判定引擎。
+ * 四个固定 App 的「对应行为」引擎。
  *
- * - 短剧 / 漫剧：只认「视频下方」文本里出现的上滑提示，边沿触发一次。
- * - 抖音：只认视频进度条到底（RangeInfo ≥ 97%），读不到就不滑；用户明确要求不做文案 / 定时兜底。
- * - 汽水音乐：由动作循环驱动，按标记点循环执行「延时 → 点击 / 上滑 / 下滑」。
+ * 重要：包名只用于界面显示，不再作为拦截门禁。
+ * 1.5.0 / 1.5.1 把 AppProfiles.match(packageName) 精确匹配当硬门禁，
+ * 真机上窗口列表常被桌面 / 系统窗口抢占、内置包名也可能与渠道包不一致，
+ * 一旦匹配失败整个引擎直接 return，一次都不滑（真机反馈「还是没有用」）。
+ * 现在改为行为驱动：四个卡片开关分别控制「短剧上滑文案」「视频进度条到底」
+ * 「动作循环」「定时兜底」是否启用，与当前包名无关。
  */
 class ProfileEngine(
     private val prefs: Prefs,
@@ -33,14 +36,16 @@ class ProfileEngine(
     private var lastSwipeAt = 0L
     private var readyLatched = false
     private var progressLatched = false
-    private var lastObservedPackage = ""
     private var loopRunning = false
     private var actionIndex = 0
+    private var fallbackRunning = false
+
+    /** 一次快照里各行为的判定片段，最后合并成一行写入诊断，避免相互覆盖。 */
+    private val judgeParts = ArrayList<String>()
 
     private val loopRunnable = object : Runnable {
         override fun run() {
             if (!loopRunning) return
-            // 开关 / 总开关一旦关掉立即停循环，避免后台继续点。
             if (!prefs.isProfileEnabled(AppProfiles.KEY_QISHUI) || !prefs.masterEnabled) {
                 stopActionLoop()
                 return
@@ -52,10 +57,13 @@ class ProfileEngine(
             }
             val safeIndex = ((actionIndex % actions.size) + actions.size) % actions.size
             val current = actions[safeIndex]
-            // 只在汽水音乐位于前台时执行，避免在桌面 / 其它 App 上误触点位。
-            if (prefs.foregroundPackage == prefs.getProfilePackage(AppProfiles.KEY_QISHUI)) {
-                execute(current)
-            }
+            // 不再要求前台包名精确等于内置汽水音乐包名（渠道包/窗口抢占都会让它失配），
+            // 只要当前是「真实 App 界面」就执行；桌面 / 系统 / 本 App 界面跳过。
+            val fg = prefs.foregroundPackage
+            val blocked = fg.isEmpty() || fg == "android" ||
+                fg.startsWith("com.android.systemui") || fg.contains("launcher") ||
+                fg.contains("inputmethod") || fg == "com.autoscroll.app"
+            if (!blocked) execute(current)
             actionIndex = safeIndex + 1
             val nextIndex = ((actionIndex % actions.size) + actions.size) % actions.size
             val nextDelay = actions[nextIndex].delaySeconds.coerceIn(1, 3600) * 1000L
@@ -63,32 +71,48 @@ class ProfileEngine(
         }
     }
 
-    /** 每次窗口快照到来时调用；包名决定走哪套专属逻辑。 */
+    /** 定时兜底：短剧用自绘文字导致无障碍读不到时，用户手动开启的保底路径，默认关闭。 */
+    private val fallbackRunnable = object : Runnable {
+        override fun run() {
+            if (!fallbackRunning) return
+            if (prefs.masterEnabled && !prefs.paused) {
+                val ok = sink.swipeUpCenter()
+                prefs.lastGestureOk = ok
+                prefs.lastScrollReason = if (ok) "定时兜底：已上滑" else "定时兜底：手势派发失败"
+            }
+            handler.postDelayed(this, prefs.timedFallbackSeconds.coerceIn(3, 3600) * 1000L)
+        }
+    }
+
+    /** 每次窗口快照到来时调用；开关决定执行哪些行为，包名只作显示。 */
     fun onWindowSnapshot(
         packageName: String,
         lowerTexts: List<String>,
         roots: List<AccessibilityNodeInfo>
     ) {
-        // 切换 App 时复位边沿闩锁，否则短剧锁存后切到漫剧会漏滑。
-        if (packageName != lastObservedPackage) {
+        val matched = AppProfiles.match(packageName) { prefs.getProfilePackage(it) }
+        prefs.lastActiveProfile = matched?.name ?: "按行为识别（包名未匹配）"
+
+        val dramaEnabled = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||
+            prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_COMIC)
+        val douyinEnabled = prefs.isProfileEnabled(AppProfiles.KEY_DOUYIN)
+
+        judgeParts.clear()
+        if (dramaEnabled) {
+            handleDramaReady(lowerTexts)
+        } else {
             readyLatched = false
+            judgeParts.add("短剧：已关闭")
+        }
+        if (douyinEnabled) {
+            handleProgress(roots)
+        } else {
             progressLatched = false
-            lastObservedPackage = packageName
+            judgeParts.add("抖音：已关闭")
         }
-        val profile = AppProfiles.match(packageName) { prefs.getProfilePackage(it) }
-        if (profile == null || !prefs.isProfileEnabled(profile.key)) {
-            readyLatched = false
-            progressLatched = false
-            return
-        }
-        prefs.lastActiveProfile = profile.name
-        if (profile.mode != AppProfiles.MODE_DRAMA_READY) readyLatched = false
-        if (profile.mode != AppProfiles.MODE_DOUYIN_PROGRESS) progressLatched = false
-        when (profile.mode) {
-            AppProfiles.MODE_DRAMA_READY -> handleDramaReady(lowerTexts)
-            AppProfiles.MODE_DOUYIN_PROGRESS -> handleProgress(roots)
-            AppProfiles.MODE_TIMED_ACTIONS -> Unit // 动作循环不依赖窗口事件
-        }
+        // 合并写入，只在内容变化时落盘（无障碍事件很频繁）。
+        val joined = judgeParts.joinToString(" ｜ ")
+        if (prefs.lastJudgeText != joined) prefs.lastJudgeText = joined
     }
 
     private fun handleDramaReady(lowerTexts: List<String>) {
@@ -97,10 +121,12 @@ class ProfileEngine(
         }
         if (!hit) {
             readyLatched = false
+            judgeParts.add("短剧：下半区 ${lowerTexts.size} 条文字，未命中上滑提示")
             return
         }
+        judgeParts.add("短剧：命中「上滑继续观看短剧」")
         if (readyLatched || !canSwipe()) return
-        // 无论成败都节流，但手势派发失败时不置闩锁，允许下一次重试补滑。
+        // 无论成败都节流，但派发失败时不置闩锁，允许下一次重试补滑。
         lastSwipeAt = System.currentTimeMillis()
         if (sink.swipeUpCenter()) {
             readyLatched = true
@@ -114,8 +140,10 @@ class ProfileEngine(
         val atEnd = roots.any { progressAtEnd(it, 0, IntArray(1)) }
         if (!atEnd) {
             progressLatched = false
+            judgeParts.add("抖音：未发现走到末尾的视频进度条")
             return
         }
+        judgeParts.add("抖音：视频进度条到底")
         if (progressLatched || !canSwipe()) return
         lastSwipeAt = System.currentTimeMillis()
         if (sink.swipeUpCenter()) {
@@ -129,11 +157,7 @@ class ProfileEngine(
     private fun canSwipe(): Boolean =
         System.currentTimeMillis() - lastSwipeAt >= COOLDOWN_MS
 
-    /**
-     * 遍历节点树找走到末尾的「视频进度条」。
-     * 必须同时满足：可见、横向细长且横跨屏幕大部分宽度、类名是进度类控件，
-     * 否则音量 / 亮度 / 评分等被拉满的 RangeInfo 会误触发导致正片被划走。
-     */
+    /** 找走到末尾的「视频进度条」：可见、横向细长、进度类控件，排除音量/亮度滑杆。 */
     private fun progressAtEnd(node: AccessibilityNodeInfo?, depth: Int, visited: IntArray): Boolean {
         if (node == null || depth > 12 || visited[0] >= 300) return false
         visited[0]++
@@ -185,6 +209,23 @@ class ProfileEngine(
     }
 
     fun isActionLoopRunning(): Boolean = loopRunning
+
+    /** 定时兜底由用户手动开启 / 关闭；开启状态持久化，服务重启后自动恢复。 */
+    fun startFallback() {
+        if (fallbackRunning) return
+        fallbackRunning = true
+        handler.removeCallbacks(fallbackRunnable)
+        handler.postDelayed(fallbackRunnable, prefs.timedFallbackSeconds.coerceIn(3, 3600) * 1000L)
+        prefs.lastScrollReason = "定时兜底：已开启"
+    }
+
+    fun stopFallback() {
+        fallbackRunning = false
+        handler.removeCallbacks(fallbackRunnable)
+        prefs.lastScrollReason = "定时兜底：已关闭"
+    }
+
+    fun isFallbackRunning(): Boolean = fallbackRunning
 
     private fun execute(action: TimedAction) {
         val marker = ActionModels.decodeMarkers(prefs.markersJson)

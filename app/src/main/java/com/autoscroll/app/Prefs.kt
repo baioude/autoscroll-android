@@ -185,6 +185,36 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_LAST_EVENT_WINDOW_COUNT, 0)
         set(value) = sp.edit().putInt(KEY_LAST_EVENT_WINDOW_COUNT, value).apply()
 
+    /** 免费测试版诊断：最近一次「视频下方区域」抓到的文本条数。 */
+    var lastLowerTextCount: Int
+        get() = sp.getInt(KEY_LAST_LOWER_TEXT_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_LOWER_TEXT_COUNT, value).apply()
+
+    /** 免费测试版诊断：最近一次下半区文本样本（截断前 120 字）。 */
+    var lastLowerSample: String
+        get() = sp.getString(KEY_LAST_LOWER_SAMPLE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_LOWER_SAMPLE, value).apply()
+
+    /** 免费测试版诊断：最近一次判定说明（读到什么 / 命中什么）。 */
+    var lastJudgeText: String
+        get() = sp.getString(KEY_LAST_JUDGE_TEXT, "尚未判定") ?: "尚未判定"
+        set(value) = sp.edit().putString(KEY_LAST_JUDGE_TEXT, value).apply()
+
+    /** 免费测试版诊断：最近一次手势派发是否成功。 */
+    var lastGestureOk: Boolean
+        get() = sp.getBoolean(KEY_LAST_GESTURE_OK, false)
+        set(value) = sp.edit().putBoolean(KEY_LAST_GESTURE_OK, value).apply()
+
+    /** 定时兜底：默认关闭。短剧常用自绘文字导致无障碍读不到时，用户可手动开启作为保底路径。 */
+    var timedFallbackEnabled: Boolean
+        get() = sp.getBoolean(KEY_TIMED_FALLBACK_ENABLED, false)
+        set(value) = sp.edit().putBoolean(KEY_TIMED_FALLBACK_ENABLED, value).apply()
+
+    /** 定时兜底间隔秒数，默认 30 秒（足够长，尽量不打断正片）。 */
+    var timedFallbackSeconds: Int
+        get() = sp.getInt(KEY_TIMED_FALLBACK_SECONDS, 30)
+        set(value) = sp.edit().putInt(KEY_TIMED_FALLBACK_SECONDS, value).apply()
+
     /* ---------- 四个固定 App 的专属配置（免费功能测试版） ---------- */
 
     /** 某个固定 App 的包名；默认用查证过的官方包名，高级设置里可覆盖。 */
@@ -341,6 +371,12 @@ class Prefs(context: Context) {
         private const val KEY_LAST_EVENT_TEXT_COUNT = "last_event_text_count"
         private const val KEY_LAST_EVENT_SAMPLE = "last_event_sample"
         private const val KEY_LAST_EVENT_WINDOW_COUNT = "last_event_window_count"
+        private const val KEY_LAST_LOWER_TEXT_COUNT = "last_lower_text_count"
+        private const val KEY_LAST_LOWER_SAMPLE = "last_lower_sample"
+        private const val KEY_LAST_JUDGE_TEXT = "last_judge_text"
+        private const val KEY_LAST_GESTURE_OK = "last_gesture_ok"
+        private const val KEY_TIMED_FALLBACK_ENABLED = "timed_fallback_enabled"
+        private const val KEY_TIMED_FALLBACK_SECONDS = "timed_fallback_seconds"
         private const val KEY_PROFILE_PACKAGE = "profile_package"
         private const val KEY_PROFILE_ENABLED = "profile_enabled"
         private const val KEY_MARKERS_JSON = "markers_json"

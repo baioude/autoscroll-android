@@ -82,6 +82,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         if (ServerConfig.FREE_TEST_BUILD) {
             // 已配置过汽水音乐动作序列时，服务一起来就恢复循环（重复调用无副作用）。
             profileEngine?.startActionLoop()
+            // 用户开启过定时兜底时，服务重启后自动恢复。
+            if (prefs.timedFallbackEnabled) profileEngine?.startFallback()
         } else {
             engine.start()
         }
@@ -110,6 +112,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         // 无障碍服务被系统中断后恢复时只回调 onServiceConnected，需重新启动轮询。
         if (ServerConfig.FREE_TEST_BUILD) {
             profileEngine?.startActionLoop()
+            if (prefs.timedFallbackEnabled) profileEngine?.startFallback()
         } else if (licenseManager.isLicensed) {
             engine.start()
         } else {
@@ -126,9 +129,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         ) {
             val pkg = event.packageName?.toString().orEmpty()
-            if (isRealAppPackage(pkg) &&
-                (!ServerConfig.FREE_TEST_BUILD || isProfileOwnPackage(pkg))
-            ) observed = pkg
+            // 免费版不再要求命中四个内置包名：渠道包名不同 / 窗口被抢占都会让
+            // 精确匹配失败，进而整个引擎不工作。只要是真实 App 界面就接受。
+            if (isRealAppPackage(pkg)) observed = pkg
         }
         if (observed.isNotEmpty() && observed != prefs.foregroundPackage) {
             prefs.foregroundPackage = observed
@@ -141,6 +144,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             prefs.lastEventTextCount = snapshot.texts.size
             prefs.lastEventSample = snapshot.texts.joinToString(" | ").take(80)
             prefs.lastEventWindowCount = snapshot.roots.size
+            prefs.lastLowerTextCount = snapshot.lowerTexts.size
+            prefs.lastLowerSample = snapshot.lowerTexts.joinToString(" | ").take(120)
             profileEngine?.onWindowSnapshot(observed, snapshot.lowerTexts, snapshot.roots)
         } else {
             engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
@@ -172,7 +177,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         val texts = ArrayList<String>()
         val lowerTexts = ArrayList<String>()
         val roots = ArrayList<AccessibilityNodeInfo>()
-        var topApp = ""
+        val candidates = ArrayList<String>()
         try {
             val list = windows
             if (list != null) {
@@ -180,8 +185,10 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                     if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                     val root = w.root ?: continue
                     val pkg = root.packageName?.toString().orEmpty()
-                    if (pkg.isEmpty() || pkg == packageName) continue
-                    if (topApp.isEmpty()) topApp = pkg
+                    // 桌面 / 系统 / 输入法窗口会排在最前并抢占 topAppPackage，
+                    // 必须过滤掉，否则包名精确匹配必然失败。
+                    if (!isRealAppPackage(pkg)) continue
+                    candidates.add(pkg)
                     roots.add(root)
                     engine.collectTextsInto(root, texts)
                     collectLowerTextsInto(root, lowerTexts)
@@ -195,8 +202,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 val fallback = rootInActiveWindow
                 if (fallback != null) {
                     val pkg = fallback.packageName?.toString().orEmpty()
-                    if (pkg.isNotEmpty() && pkg != packageName) {
-                        if (topApp.isEmpty()) topApp = pkg
+                    if (isRealAppPackage(pkg)) {
+                        candidates.add(pkg)
                         roots.add(fallback)
                         engine.collectTextsInto(fallback, texts)
                         collectLowerTextsInto(fallback, lowerTexts)
@@ -206,6 +213,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 // 兜底也失败时保持空快照，引擎不会误滑。
             }
         }
+        // 优先取命中四个固定 App 的包名，否则取第一个真实 App 包名。
+        val topApp = candidates.firstOrNull { isProfileOwnPackage(it) }
+            ?: candidates.firstOrNull().orEmpty()
         return WindowSnapshot(texts, lowerTexts, roots, topApp)
     }
 
@@ -305,7 +315,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     private fun dispatchPath(path: Path, duration: Long): Boolean {
         val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, object : GestureResultCallback() {
+        val ok = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 super.onCompleted(gestureDescription)
             }
@@ -314,6 +324,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 super.onCancelled(gestureDescription)
             }
         }, handler)
+        prefs.lastGestureOk = ok
+        return ok
     }
 
     /**
@@ -370,6 +382,18 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         }
 
         fun isActionLoopRunning(): Boolean = activeProfileEngine?.isActionLoopRunning() ?: false
+
+        fun startTimedFallback(): Boolean {
+            activeProfileEngine?.startFallback() ?: return false
+            return true
+        }
+
+        fun stopTimedFallback() {
+            activeProfileEngine?.stopFallback()
+        }
+
+        fun isTimedFallbackRunning(): Boolean =
+            activeProfileEngine?.isFallbackRunning() ?: false
 
         /**
          * 授权失效时由 MainActivity 主动调用的停止回调。

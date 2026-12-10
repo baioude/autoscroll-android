@@ -180,6 +180,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_LAST_EVENT_SAMPLE, "") ?: ""
         set(value) = sp.edit().putString(KEY_LAST_EVENT_SAMPLE, value).apply()
 
+    /** 免费测试版诊断：最近一次采集到的有效应用窗口数（已排除本 App 自身窗口）。 */
+    var lastEventWindowCount: Int
+        get() = sp.getInt(KEY_LAST_EVENT_WINDOW_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_EVENT_WINDOW_COUNT, value).apply()
+
     /**
      * 一次性保存服务端授权快照，避免多次 apply 造成状态不一致。
      *
@@ -301,6 +306,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_EVENT_PACKAGE = "last_event_package"
         private const val KEY_LAST_EVENT_TEXT_COUNT = "last_event_text_count"
         private const val KEY_LAST_EVENT_SAMPLE = "last_event_sample"
+        private const val KEY_LAST_EVENT_WINDOW_COUNT = "last_event_window_count"
         private const val KEY_CUSTOM_PACKAGES = "custom_packages"
         private const val KEY_TARGET_ENABLED = "target_enabled"
         private const val KEY_TARGET_INTERVAL = "target_interval"

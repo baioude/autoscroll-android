@@ -191,7 +191,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版只在出现「上滑继续看下一集 / 上滑继续观看短剧」等提示时自动上滑，视频播放中绝不打断；不要求先出现读秒倒计时，直接出提示也能滑。即使画面读不到文字，也不会定时强行划走。"
+            text = "本版只在出现「上滑继续看下一集 / 上滑继续观看短剧」等提示时自动上滑，视频播放中绝不打断；不要求先出现读秒倒计时，直接出提示也能滑。已排除本 App 悬浮窗干扰，只读目标 App 的文字。"
             textSize = 12f
         }, matchWrap())
 
@@ -1150,9 +1150,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.4.3-test（免费功能测试版 · 无付费与授权）"
+                "版本 1.4.4-test（免费功能测试版 · 无付费与授权）"
             } else {
-                "版本 1.4.3（付费版 · 服务地址内置）"
+                "版本 1.4.4（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())
@@ -1178,7 +1178,7 @@ class MainActivity : Activity() {
                     val ago = if (prefs.lastEventAtMillis == 0L) "尚无"
                     else "${(System.currentTimeMillis() - prefs.lastEventAtMillis) / 1000L} 秒前"
                     diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
-                    diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
+                    diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 应用窗口 ${prefs.lastEventWindowCount} 个 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
                     diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字，已启用定时兜底）" }}"
                 }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
@@ -1188,8 +1188,12 @@ class MainActivity : Activity() {
         handler.postDelayed(runnable, REFRESH_INTERVAL_MS)
     }
 
-    /** 检测本应用的无障碍服务是否在系统开启列表中。 */
+    /** 检测本应用的无障碍服务是否真正连接，优先用服务自身的活跃标记。 */
     private fun isAccessibilityEnabled(): Boolean {
+        // 部分 ROM（vivo 等）不写 ENABLED_ACCESSIBILITY_SERVICES，或写成短 component
+        // 格式，纯读系统设置会误报「未开启」；服务 onCreate / onServiceConnected
+        // 置位是最可靠的判据，自检手势能派发成功也证明服务确实连着。
+        if (AutoScrollAccessibilityService.isServiceConnected()) return true
         return try {
             val enabled = Settings.Secure.getInt(
                 contentResolver,
@@ -1201,8 +1205,12 @@ class MainActivity : Activity() {
                 contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ) ?: return false
-            val component = "$packageName/${AutoScrollAccessibilityService::class.java.name}"
-            services.split(':').any { it.equals(component, ignoreCase = true) }
+            val cls = AutoScrollAccessibilityService::class.java
+            val full = "$packageName/${cls.name}"
+            val short = "$packageName/.${cls.simpleName}"
+            services.split(':').any {
+                it.equals(full, ignoreCase = true) || it.equals(short, ignoreCase = true)
+            }
         } catch (e: Settings.SettingNotFoundException) {
             false
         }

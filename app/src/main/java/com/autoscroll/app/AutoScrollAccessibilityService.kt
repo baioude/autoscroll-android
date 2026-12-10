@@ -10,6 +10,8 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.accessibilityservice.GestureDescription
 
 /**
@@ -17,6 +19,11 @@ import android.accessibilityservice.GestureDescription
  *
  * 负责：监听前台包名与窗口变化、识别锁屏、派发模拟上滑手势。
  * 具体的滑动时机由 [ScrollEngine] 决定。
+ *
+ * 文本采集刻意遍历所有应用窗口并排除本 App 自身窗口：本 App 有常驻悬浮按钮，
+ * 它是最上层可交互窗口，若直接用 rootInActiveWindow，拿到的会是本 App 的窗口树
+ * （诊断里出现「自动滑动助手 / 免费测试版」等字样），目标短剧 App 的
+ * 「上滑继续观看短剧」反而读不到，识别链永远停在等待态、一次都不滑。
  */
 class AutoScrollAccessibilityService : AccessibilityService() {
 
@@ -26,8 +33,16 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var screenReceiver: BroadcastReceiver? = null
 
+    /** 一次事件采集到的窗口快照：已排除本 App 自身窗口。 */
+    private data class WindowSnapshot(
+        val texts: List<String>,
+        val roots: List<AccessibilityNodeInfo>,
+        val topAppPackage: String
+    )
+
     override fun onCreate() {
         super.onCreate()
+        markConnected(true)
         prefs = Prefs(this)
         licenseManager = LicenseManager(prefs)
         engine = ScrollEngine(prefs, ::performSwipe, { licenseManager.isLicensed })
@@ -55,6 +70,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        markConnected(true)
         // 动态补充配置，确保根节点可读取且监听窗口状态与内容变化。
         val info: AccessibilityServiceInfo = serviceInfo ?: AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -75,14 +91,76 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val packageName = event.packageName?.toString().orEmpty()
-            if (packageName.isNotEmpty()) {
-                prefs.foregroundPackage = packageName
-                engine.onForegroundChanged(packageName)
+        val snapshot = collectWindowSnapshot()
+        var observed = snapshot.topAppPackage
+        // 窗口列表暂不可用时，退回窗口状态事件里的包名；桌面 / 系统界面事件一律忽略，
+        // 否则会不断重置三态，导致「等待识别」且永不滑动。
+        if (observed.isEmpty() &&
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) {
+            val pkg = event.packageName?.toString().orEmpty()
+            if (isRealAppPackage(pkg)) observed = pkg
+        }
+        if (observed.isNotEmpty() && observed != prefs.foregroundPackage) {
+            prefs.foregroundPackage = observed
+            engine.onForegroundChanged(observed)
+        }
+        engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
+    }
+
+    /**
+     * 桌面 / 系统界面 / 输入法的窗口状态事件不代表用户正在看的视频 App。
+     * 用它们更新前台会反复清空识别状态与计时基准。
+     */
+    private fun isRealAppPackage(pkg: String): Boolean {
+        if (pkg.isEmpty() || pkg == packageName) return false
+        if (pkg == "android" || pkg.startsWith("com.android.systemui")) return false
+        if (pkg.startsWith("com.android.inputmethod") || pkg.contains("inputmethod")) return false
+        // vivo / 各家桌面常见包名（com.bbk.launcher2、com.android.launcher3 等）
+        if (pkg.contains("launcher")) return false
+        return true
+    }
+
+    /**
+     * 遍历所有应用窗口收集文本，而不是只读 rootInActiveWindow。
+     * 排除本 App 自身窗口（悬浮按钮 / 设置界面），避免自干扰。
+     */
+    private fun collectWindowSnapshot(): WindowSnapshot {
+        val texts = ArrayList<String>()
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        var topApp = ""
+        try {
+            val list = windows
+            if (list != null) {
+                for (w in list) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val root = w.root ?: continue
+                    val pkg = root.packageName?.toString().orEmpty()
+                    if (pkg.isEmpty() || pkg == packageName) continue
+                    if (topApp.isEmpty()) topApp = pkg
+                    roots.add(root)
+                    engine.collectTextsInto(root, texts)
+                }
+            }
+        } catch (e: Exception) {
+            // 部分 ROM 在窗口切换瞬间取窗口会抛异常，忽略后走兜底。
+        }
+        if (texts.isEmpty()) {
+            try {
+                val fallback = rootInActiveWindow
+                if (fallback != null) {
+                    val pkg = fallback.packageName?.toString().orEmpty()
+                    if (pkg.isNotEmpty() && pkg != packageName) {
+                        if (topApp.isEmpty()) topApp = pkg
+                        roots.add(fallback)
+                        engine.collectTextsInto(fallback, texts)
+                    }
+                }
+            } catch (e: Exception) {
+                // 兜底也失败时保持空快照，引擎会落到 PLAYING，不会误滑。
             }
         }
-        engine.onAccessibilityEvent(event, rootInActiveWindow)
+        return WindowSnapshot(texts, roots, topApp)
     }
 
     override fun onInterrupt() {
@@ -91,6 +169,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         engine.stop()
+        markConnected(false)
         screenReceiver?.let {
             try {
                 unregisterReceiver(it)
@@ -142,6 +221,16 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val GESTURE_DURATION_MS = 300L
+
+        /** 服务是否真正连接。比读 Settings.Secure 可靠，部分 ROM 不写或改写该值。 */
+        @Volatile
+        private var connected = false
+
+        fun isServiceConnected(): Boolean = connected
+
+        internal fun markConnected(value: Boolean) {
+            connected = value
+        }
 
         /** 当前存活的滑动引擎，供界面在授权状态变化时立即停机或恢复。 */
         @Volatile

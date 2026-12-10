@@ -121,7 +121,12 @@ class ScrollEngine(
     /**
      * 无障碍事件回调入口。按当前目标实际使用的模式分流到不同判定逻辑。
      */
-    fun onAccessibilityEvent(event: AccessibilityEvent, root: AccessibilityNodeInfo?) {
+    fun onAccessibilityEvent(
+        event: AccessibilityEvent,
+        texts: List<String>,
+        roots: List<AccessibilityNodeInfo>,
+        observedPackage: String
+    ) {
         // 授权门禁放在最前面：一旦失效立即停机，后台不再处理任何无障碍事件。
         if (!licenseProvider()) {
             stop()
@@ -130,17 +135,18 @@ class ScrollEngine(
         // event 参数保留用于后续扩展基于事件类型的精细化判断。
         if (!running) return
         if (!prefs.masterEnabled || prefs.paused || !screenOn) return
-        val mode = resolveMode(foregroundPackage) ?: return
-        val texts = collectTexts(root)
-        // 免费测试版诊断：记录本次事件抓到的文本，供界面判断目标 App 是否暴露无障碍文字。
+        // 文本已由服务从「排除本 App 后的应用窗口」收集，不再依赖
+        // 可能被桌面 / 系统窗口事件污染的前台包名。
+        val mode = resolveMode(observedPackage) ?: return
         if (ServerConfig.FREE_TEST_BUILD) {
             prefs.lastEventAtMillis = System.currentTimeMillis()
-            prefs.lastEventPackage = foregroundPackage
+            prefs.lastEventPackage = observedPackage
             prefs.lastEventTextCount = texts.size
             prefs.lastEventSample = texts.joinToString(" | ").take(80)
+            prefs.lastEventWindowCount = roots.size
         }
         when (mode) {
-            AppTargets.MODE_DRAMA -> onDramaEvent(texts, root)
+            AppTargets.MODE_DRAMA -> onDramaEvent(texts, roots)
             AppTargets.MODE_SMART -> onSmartEvent(texts)
             AppTargets.MODE_TIMED -> updateAdState(texts)
         }
@@ -185,13 +191,14 @@ class ScrollEngine(
      * - 「7 秒后可继续看下一集」不含动作词，不会被当成可上滑信号，仍正确进入等待态。
      * - 正片播放期间 ticker 不做超时兜底滑动，避免打断剧情。
      */
-    private fun onDramaEvent(texts: List<String>, root: AccessibilityNodeInfo?) {
+    private fun onDramaEvent(texts: List<String>, roots: List<AccessibilityNodeInfo>) {
         val normalized = normalizeTexts(texts)
         val joined = normalized.joinToString(separator = " ")
         val countdownHit = joined.isNotEmpty() &&
             containsAny(joined, parseKeywords(prefs.adWaitKeywords))
         val readyHit = isReadySignal(normalized)
-        val progressAtEnd = prefs.progressDetectEnabled && isProgressAtEnd(root)
+        val progressAtEnd = prefs.progressDetectEnabled &&
+            roots.any { isProgressAtEnd(it) }
 
         val newPhase = when {
             // 唯一允许上滑的时机：「上滑继续看下一集」「上滑继续观看短剧」等明确提示。
@@ -277,7 +284,8 @@ class ScrollEngine(
         }
         if (!prefs.masterEnabled || prefs.paused || !screenOn) return
         val packageName = foregroundPackage
-        if (packageName.isEmpty()) return
+        // 免费测试版不依赖前台包名，窗口快照为空时仍保留 READY 复查能力。
+        if (packageName.isEmpty() && !ServerConfig.FREE_TEST_BUILD) return
         val config = prefs.getTargetConfig(packageName)
         if (!config.enabled && !ServerConfig.FREE_TEST_BUILD) return
         val mode = resolveMode(packageName) ?: return
@@ -335,12 +343,14 @@ class ScrollEngine(
 
     /** 解析目标实际使用的模式：单个目标可覆盖全局选择。 */
     private fun resolveMode(packageName: String): String? {
+        if (ServerConfig.FREE_TEST_BUILD) {
+            // 文本快照已排除本 App 窗口，无需再用前台包名做门禁；
+            // 没有有效应用窗口时 texts 为空，三态自然落到 PLAYING，不会误滑。
+            return prefs.currentMode
+        }
         if (packageName.isEmpty()) return null
-        // 免费测试版：不要求用户手动启用目标 App，对任意前台应用生效；
-        // 排除本应用自身，避免在自己的设置界面里滑动。
-        if (ServerConfig.FREE_TEST_BUILD && packageName == "com.autoscroll.app") return null
         val config = prefs.getTargetConfig(packageName)
-        if (!config.enabled && !ServerConfig.FREE_TEST_BUILD) return null
+        if (!config.enabled) return null
         return when (config.mode) {
             AppTargets.MODE_TIMED, AppTargets.MODE_SMART, AppTargets.MODE_DRAMA -> config.mode
             else -> prefs.currentMode
@@ -446,11 +456,12 @@ class ScrollEngine(
         return weak.count { text.contains(it) } >= 2
     }
 
-    /** 收集当前窗口可见文本与内容描述，限制深度和数量以保证性能。 */
-    private fun collectTexts(node: AccessibilityNodeInfo?): List<String> {
-        val result = ArrayList<String>()
-        collectTextsInternal(node, 0, result)
-        return result
+    /**
+     * 收集单个窗口的可见文本与内容描述，供服务遍历多窗口时复用。
+     * 限制深度和总数量以保证性能；合并多窗口时上限见 MAX_TEXT_COUNT。
+     */
+    fun collectTextsInto(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+        collectTextsInternal(node, 0, out)
     }
 
     private fun collectTextsInternal(
@@ -482,7 +493,7 @@ class ScrollEngine(
         private const val MIN_AD_WAIT_TIMEOUT_SECONDS = 30
         private const val PROGRESS_END_RATIO = 0.97f
         private const val MAX_TREE_DEPTH = 12
-        private const val MAX_TEXT_COUNT = 120
+        private const val MAX_TEXT_COUNT = 240
         private const val MAX_PROGRESS_NODES = 200
 
         /** 正片播放中：不滑动。 */

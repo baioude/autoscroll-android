@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     private var accessibilityText: TextView? = null
     private var phaseText: TextView? = null
     private var scrollReasonText: TextView? = null
+    private var diagModeText: TextView? = null
+    private var diagEventText: TextView? = null
+    private var diagSampleText: TextView? = null
     private var serverStatusText: TextView? = null
     private var licenseStatusText: TextView? = null
     private var paymentStatusText: TextView? = null
@@ -127,6 +130,9 @@ class MainActivity : Activity() {
         accessibilityText = null
         phaseText = null
         scrollReasonText = null
+        diagModeText = null
+        diagEventText = null
+        diagSampleText = null
         serverStatusText = null
         licenseStatusText = null
         paymentStatusText = null
@@ -180,12 +186,28 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "测试步骤：① 系统设置 → 无障碍 → 开启本应用的服务；② 打开下方「启用自动滑动」总开关；③ 进入「目标应用配置」，打开目标 App 的「启用该应用」并点「保存」（默认全部关闭，不启用不会滑动）；④ 选模式：短剧翻集用默认的「短剧模式」，测普通短视频需改选「定时滑动」；⑤ 打开目标 App 播放，观察下方状态与滑动记录。"
+            text = "本版本已零配置：无需启用目标 App、无需保存、无需选包名，总开关默认已打开。只需在「设置 → 无障碍」里开启本应用的服务，然后打开任意短剧或短视频 App 即可自动上滑。"
             textSize = 13f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "验证指标：下方「当前识别状态」会依次显示播放中 / 广告等待 / 可切换；「最近一次滑动」会记录触发原因与时间。"
+            text = "若目标 App 的文字是自定义绘制、无障碍读不到，会自动启用「每 8 秒定时滑动」兜底，确保能滑；能读到文字时仍按短剧三态（正片/广告中不滑、广告播完才滑）。"
+            textSize = 12f
+        }, matchWrap())
+
+        val testButton = Button(this).apply { text = "立即滑动一次（自检手势）" }
+        testButton.setOnClickListener {
+            val ok = AutoScrollAccessibilityService.requestTestSwipe()
+            Toast.makeText(
+                this,
+                if (ok) "已派发上滑手势：屏幕应向上翻动" else "无障碍服务未连接，请重新开关无障碍并重启本 App 后再试",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        card.addView(testButton, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "自检用法：先点上方按钮，若屏幕动了说明手势能力正常；若没动，说明无障碍服务没真正连上，不是功能逻辑问题。"
             textSize = 12f
         }, matchWrap())
 
@@ -1112,6 +1134,15 @@ class MainActivity : Activity() {
         }
         card.addView(scrollReasonText, matchWrap())
 
+        if (ServerConfig.FREE_TEST_BUILD) {
+            diagModeText = TextView(this).apply { textSize = 12f }
+            card.addView(diagModeText, matchWrap())
+            diagEventText = TextView(this).apply { textSize = 12f }
+            card.addView(diagEventText, matchWrap())
+            diagSampleText = TextView(this).apply { textSize = 12f }
+            card.addView(diagSampleText, matchWrap())
+        }
+
         card.addView(TextView(this).apply {
             text = "停在短剧界面时，可对照「当前识别状态」判断为何没滑动。"
             textSize = 11f
@@ -1119,9 +1150,9 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.4.0-test（免费功能测试版 · 无付费与授权）"
+                "版本 1.4.1-test（免费功能测试版 · 无付费与授权）"
             } else {
-                "版本 1.4.0（付费版 · 服务地址内置）"
+                "版本 1.4.1（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())
@@ -1143,6 +1174,13 @@ class MainActivity : Activity() {
                     "无障碍服务状态：${if (isAccessibilityEnabled()) "已开启" else "未开启"}"
                 phaseText?.text = "当前识别状态：${prefs.dramaPhaseLabel}"
                 scrollReasonText?.text = "最近一次滑动：${prefs.lastScrollReason}"
+                if (ServerConfig.FREE_TEST_BUILD) {
+                    val ago = if (prefs.lastEventAtMillis == 0L) "尚无"
+                    else "${(System.currentTimeMillis() - prefs.lastEventAtMillis) / 1000L} 秒前"
+                    diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
+                    diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
+                    diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字，已启用定时兜底）" }}"
+                }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }
         }

@@ -49,6 +49,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         registerReceiver(screenReceiver, filter)
 
         ForegroundController.ensureStarted(this)
+        testSwipeAction = { dispatchSwipeGesture() }
         engine.start()
     }
 
@@ -100,6 +101,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         screenReceiver = null
         activeEngine = null
         stopCallback = null
+        testSwipeAction = null
         super.onDestroy()
     }
 
@@ -110,9 +112,13 @@ class AutoScrollAccessibilityService : AccessibilityService() {
     private fun performSwipe(): Boolean {
         // 派发手势前最后一道门禁，防止引擎状态与授权状态出现短暂不一致。
         if (!licenseManager.isLicensed || !prefs.masterEnabled || prefs.paused) return false
+        return dispatchSwipeGesture()
+    }
+
+    /** 只负责构造并派发上滑手势，不含业务门禁，供引擎与「立即滑动一次」自检共用。 */
+    private fun dispatchSwipeGesture(): Boolean {
         // 手势派发能力由 res/xml/accessibility_service_config.xml 的
         // android:canPerformGestures="true" 声明；dispatchGesture 会返回是否派发成功。
-
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()
         val height = metrics.heightPixels.toFloat()
@@ -147,6 +153,12 @@ class AutoScrollAccessibilityService : AccessibilityService() {
          */
         @Volatile
         var stopCallback: (() -> Unit)? = null
+
+        /** 免费测试版「立即滑动一次」自检入口；服务未真正连接时为 null。 */
+        @Volatile
+        var testSwipeAction: (() -> Boolean)? = null
+
+        fun requestTestSwipe(): Boolean = testSwipeAction?.invoke() ?: false
 
         /** 授权状态变化时由 MainActivity 调用；服务未启动时静默忽略。 */
         fun onLicenseChanged(licensed: Boolean) {

@@ -84,9 +84,9 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_PENDING_ORDER_EXPIRE, 0L)
         set(value) = sp.edit().putLong(KEY_PENDING_ORDER_EXPIRE, value).apply()
 
-    /** 总开关。 */
+    /** 总开关。免费功能测试版默认开启，装上即可用，无需手动勾选。 */
     var masterEnabled: Boolean
-        get() = sp.getBoolean(KEY_MASTER, false)
+        get() = sp.getBoolean(KEY_MASTER, ServerConfig.FREE_TEST_BUILD)
         set(value) = sp.edit().putBoolean(KEY_MASTER, value).apply()
 
     /**
@@ -159,6 +159,26 @@ class Prefs(context: Context) {
     var foregroundPackage: String
         get() = sp.getString(KEY_FOREGROUND_PACKAGE, "") ?: ""
         set(value) = sp.edit().putString(KEY_FOREGROUND_PACKAGE, value).apply()
+
+    /** 免费测试版诊断：最近一次收到无障碍事件的时间（毫秒）。 */
+    var lastEventAtMillis: Long
+        get() = sp.getLong(KEY_LAST_EVENT_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_EVENT_AT, value).apply()
+
+    /** 免费测试版诊断：最近一次无障碍事件所属包名。 */
+    var lastEventPackage: String
+        get() = sp.getString(KEY_LAST_EVENT_PACKAGE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_EVENT_PACKAGE, value).apply()
+
+    /** 免费测试版诊断：最近一次从窗口树抓到的文本条数。 */
+    var lastEventTextCount: Int
+        get() = sp.getInt(KEY_LAST_EVENT_TEXT_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_EVENT_TEXT_COUNT, value).apply()
+
+    /** 免费测试版诊断：最近一次抓到的文本样本（截断前 80 字）。 */
+    var lastEventSample: String
+        get() = sp.getString(KEY_LAST_EVENT_SAMPLE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_EVENT_SAMPLE, value).apply()
 
     /**
      * 一次性保存服务端授权快照，避免多次 apply 造成状态不一致。
@@ -277,6 +297,10 @@ class Prefs(context: Context) {
         private const val KEY_LAST_SCROLL_REASON = "last_scroll_reason"
         private const val KEY_PAUSED = "paused"
         private const val KEY_FOREGROUND_PACKAGE = "foreground_package"
+        private const val KEY_LAST_EVENT_AT = "last_event_at"
+        private const val KEY_LAST_EVENT_PACKAGE = "last_event_package"
+        private const val KEY_LAST_EVENT_TEXT_COUNT = "last_event_text_count"
+        private const val KEY_LAST_EVENT_SAMPLE = "last_event_sample"
         private const val KEY_CUSTOM_PACKAGES = "custom_packages"
         private const val KEY_TARGET_ENABLED = "target_enabled"
         private const val KEY_TARGET_INTERVAL = "target_interval"

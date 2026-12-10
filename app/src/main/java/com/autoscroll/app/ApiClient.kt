@@ -110,7 +110,7 @@ object ApiClient {
     const val CODE_NOT_PAID = 1006
     const val CODE_SERVER = 2001
 
-    private const val APP_VERSION = "1.4.0-test"
+    private const val APP_VERSION = "1.4.1-test"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
 

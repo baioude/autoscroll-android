@@ -132,6 +132,13 @@ class ScrollEngine(
         if (!prefs.masterEnabled || prefs.paused || !screenOn) return
         val mode = resolveMode(foregroundPackage) ?: return
         val texts = collectTexts(root)
+        // 免费测试版诊断：记录本次事件抓到的文本，供界面判断目标 App 是否暴露无障碍文字。
+        if (ServerConfig.FREE_TEST_BUILD) {
+            prefs.lastEventAtMillis = System.currentTimeMillis()
+            prefs.lastEventPackage = foregroundPackage
+            prefs.lastEventTextCount = texts.size
+            prefs.lastEventSample = texts.joinToString(" | ").take(80)
+        }
         when (mode) {
             AppTargets.MODE_DRAMA -> onDramaEvent(texts, root)
             AppTargets.MODE_SMART -> onSmartEvent(texts)
@@ -268,7 +275,7 @@ class ScrollEngine(
         val packageName = foregroundPackage
         if (packageName.isEmpty()) return
         val config = prefs.getTargetConfig(packageName)
-        if (!config.enabled) return
+        if (!config.enabled && !ServerConfig.FREE_TEST_BUILD) return
         val mode = resolveMode(packageName) ?: return
         if (!canScroll()) return
 
@@ -300,6 +307,15 @@ class ScrollEngine(
                     doScroll("广告等待超时兜底（${timeout / 1000L} 秒未出现可上滑提示）")
                     adWaitStartedAt = 0L
                 }
+                // 免费测试版兜底：不少短剧 App 的文字由自定义 View 绘制，
+                // 无障碍树取不到任何文本，三态会永远停在 PLAYING 导致一次都不滑。
+                // 此时改为固定间隔滑动，保证装上就能看到效果；能读到文本时不启用。
+                if (ServerConfig.FREE_TEST_BUILD && dramaPhase == PHASE_PLAYING &&
+                    prefs.lastEventTextCount == 0 &&
+                    now - lastAutoScrollAt >= NO_TEXT_FALLBACK_INTERVAL_MS
+                ) {
+                    doScroll("文本不可读兜底：按 8 秒定时滑动")
+                }
             }
         }
     }
@@ -322,8 +338,11 @@ class ScrollEngine(
     /** 解析目标实际使用的模式：单个目标可覆盖全局选择。 */
     private fun resolveMode(packageName: String): String? {
         if (packageName.isEmpty()) return null
+        // 免费测试版：不要求用户手动启用目标 App，对任意前台应用生效；
+        // 排除本应用自身，避免在自己的设置界面里滑动。
+        if (ServerConfig.FREE_TEST_BUILD && packageName == "com.autoscroll.app") return null
         val config = prefs.getTargetConfig(packageName)
-        if (!config.enabled) return null
+        if (!config.enabled && !ServerConfig.FREE_TEST_BUILD) return null
         return when (config.mode) {
             AppTargets.MODE_TIMED, AppTargets.MODE_SMART, AppTargets.MODE_DRAMA -> config.mode
             else -> prefs.currentMode
@@ -456,6 +475,7 @@ class ScrollEngine(
         private const val MIN_INTERVAL_SECONDS = 3
         private const val MIN_SMART_WAIT_SECONDS = 10
         private const val MIN_AD_WAIT_TIMEOUT_SECONDS = 30
+        private const val NO_TEXT_FALLBACK_INTERVAL_MS = 8000L
         private const val PROGRESS_END_RATIO = 0.97f
         private const val MAX_TREE_DEPTH = 12
         private const val MAX_TEXT_COUNT = 120

@@ -2,6 +2,7 @@ package com.autoscroll.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
@@ -39,6 +40,8 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var licenseManager: LicenseManager
     private lateinit var container: LinearLayout
+    /** 卡片方法的实际挂载目标；展开高级设置时临时指向子容器。 */
+    private lateinit var renderTarget: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
 
     private var foregroundText: TextView? = null
@@ -125,6 +128,7 @@ class MainActivity : Activity() {
 
     /** 根据授权状态重建界面。 */
     private fun render() {
+        renderTarget = container
         container.removeAllViews()
         foregroundText = null
         accessibilityText = null
@@ -138,17 +142,22 @@ class MainActivity : Activity() {
         paymentStatusText = null
         addTitle()
         if (ServerConfig.FREE_TEST_BUILD) {
+            // 免费测试版首屏只保留四个固定 App 的对应功能，不再让用户配置关键词 / 模式 / 目标启用。
             addFreeTestCard()
+            addProfileCards()
+            addQishuiCard()
+            addSimpleGlobalCard()
+            addAdvancedSettingsCard()
         } else {
             addPurchaseCard()          // 首屏：付费入口
             if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
-        }
-        addGlobalCard()
-        if (licenseManager.isLicensed) {
-            addKeywordCard()
-            addTargetsCard()
-            addCustomPackageCard()
-            addPermissionCard()
+            addGlobalCard()
+            if (licenseManager.isLicensed) {
+                addKeywordCard()
+                addTargetsCard()
+                addCustomPackageCard()
+                addPermissionCard()
+            }
         }
         addFooterCard()
     }
@@ -161,7 +170,7 @@ class MainActivity : Activity() {
             setTextColor(resources.getColor(R.color.text_primary, theme))
             gravity = Gravity.CENTER
         }
-        container.addView(title, matchWrap())
+        renderTarget.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
@@ -172,7 +181,7 @@ class MainActivity : Activity() {
             textSize = 12f
             gravity = Gravity.CENTER
         }
-        container.addView(subtitle, matchWrap())
+        renderTarget.addView(subtitle, matchWrap())
     }
 
     /** 免费功能测试版说明卡：明确无付费、无授权、无联网，并给出测试步骤。 */
@@ -186,12 +195,12 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版本已零配置：无需启用目标 App、无需保存、无需选包名，总开关默认已打开。只需在「设置 → 无障碍」里开启本应用的服务，然后打开任意短剧或短视频 App，等广告播完 / 本条播放结束时会自动上滑。"
+            text = "本版只做四件事，不需要配置关键词、模式或目标 App：红果免费短剧 / 红果免费漫剧检测到视频下方「上滑继续观看短剧」就上滑；抖音视频进度条结束后上滑；汽水音乐按你标记的点和动作序列循环执行。"
             textSize = 13f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版只在出现「上滑继续看下一集 / 上滑继续观看短剧」等提示时自动上滑，视频播放中绝不打断；不要求先出现读秒倒计时，直接出提示也能滑。已排除本 App 悬浮窗干扰，只读目标 App 的文字。"
+            text = "零配置：四个 App 的开关默认已打开，总开关也是开的。只需在「设置 → 无障碍」里开启本应用的服务即可。短剧只在视频下方出现提示时滑一次，播放中绝不打断；抖音读不到进度条就不滑，不做其它兜底。"
             textSize = 12f
         }, matchWrap())
 
@@ -211,7 +220,295 @@ class MainActivity : Activity() {
             textSize = 12f
         }, matchWrap())
 
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /* ---------------- 四个固定 App 的对应功能 ---------------- */
+
+    /** 四张固定 App 卡片：只暴露「启用 / 停用」与行为说明，其余一概不出现。 */
+    private fun addProfileCards() {
+        for (profile in AppProfiles.ALL) {
+            val card = card()
+            card.addView(sectionLabel(profile.name))
+            card.addView(TextView(this).apply {
+                text = profile.hint
+                textSize = 13f
+            }, matchWrap())
+
+            val sw = Switch(this).apply {
+                text = "启用此 App 的自动操作"
+                isChecked = prefs.isProfileEnabled(profile.key)
+            }
+            sw.setOnCheckedChangeListener { _, checked ->
+                prefs.setProfileEnabled(profile.key, checked)
+                if (profile.mode == AppProfiles.MODE_TIMED_ACTIONS) {
+                    if (checked) AutoScrollAccessibilityService.startActionLoop()
+                    else AutoScrollAccessibilityService.stopActionLoop()
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "${profile.name}：${if (checked) "已启用" else "已停用"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            card.addView(sw, matchWrap())
+
+            card.addView(TextView(this).apply {
+                text = "识别包名：${prefs.getProfilePackage(profile.key)}" +
+                    if (prefs.lastActiveProfile == profile.name) "  ｜ 当前生效 ✓" else ""
+                textSize = 11f
+            }, matchWrap())
+            renderTarget.addView(card, matchWrap())
+        }
+    }
+
+    /** 汽水音乐：屏幕取点 + 动作序列 + 循环启停。 */
+    private fun addQishuiCard() {
+        val card = card()
+        card.addView(sectionLabel("汽水音乐 · 标记点与动作序列"))
+        card.addView(TextView(this).apply {
+            text = "用法：先在屏幕上取点（给按键或滑动位置起个名字），再添加动作，例如「等 5 秒后点击点赞按钮」「再等 8 秒后在封面处向上滑」。保存后启动循环，动作会按顺序一遍遍重复执行。"
+            textSize = 12f
+        }, matchWrap())
+
+        val markers = ActionModels.decodeMarkers(prefs.markersJson)
+        val actions = ActionModels.decodeActions(prefs.timedActionsJson)
+
+        card.addView(TextView(this).apply {
+            text = "已标记的点位（${markers.size} 个）"
+            textSize = 13f
+        }, matchWrap())
+        if (markers.isEmpty()) {
+            card.addView(TextView(this).apply {
+                text = "还没有标记点，先点下方「屏幕取点」。"
+                textSize = 11f
+            }, matchWrap())
+        }
+        for (m in markers) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(TextView(this).apply {
+                text = "${m.name}  (${m.x}, ${m.y})"
+                textSize = 12f
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val del = Button(this).apply { text = "删除" }
+            del.setOnClickListener {
+                val list = ActionModels.decodeMarkers(prefs.markersJson)
+                list.removeAll { it.name == m.name && it.x == m.x && it.y == m.y }
+                prefs.markersJson = ActionModels.encodeMarkers(list)
+                render()
+            }
+            row.addView(del)
+            card.addView(row, matchWrap())
+        }
+
+        val pickBtn = Button(this).apply { text = "＋ 屏幕取点（添加标记点）" }
+        pickBtn.setOnClickListener {
+            MarkerPickerDialog(this@MainActivity, markers) { point ->
+                val list = ActionModels.decodeMarkers(prefs.markersJson)
+                list.add(point)
+                prefs.markersJson = ActionModels.encodeMarkers(list)
+                Toast.makeText(this@MainActivity, "已保存标记点：${point.name}", Toast.LENGTH_SHORT).show()
+                render()
+            }.show()
+        }
+        card.addView(pickBtn, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "动作序列（${actions.size} 条，循环执行）"
+            textSize = 13f
+        }, matchWrap())
+        if (actions.isEmpty()) {
+            card.addView(TextView(this).apply {
+                text = "还没有动作，点下方「添加动作」。"
+                textSize = 11f
+            }, matchWrap())
+        }
+        for ((index, a) in actions.withIndex()) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(TextView(this).apply {
+                text = "${index + 1}. 等 ${a.delaySeconds} 秒 → ${ActionModels.typeLabel(a.type)} @ ${a.markerName}"
+                textSize = 12f
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val del = Button(this).apply { text = "删除" }
+            del.setOnClickListener {
+                val list = ActionModels.decodeActions(prefs.timedActionsJson)
+                if (index in list.indices) list.removeAt(index)
+                prefs.timedActionsJson = ActionModels.encodeActions(list)
+                AutoScrollAccessibilityService.stopActionLoop()
+                render()
+            }
+            row.addView(del)
+            card.addView(row, matchWrap())
+        }
+
+        val addBtn = Button(this).apply { text = "＋ 添加动作（等几秒 → 在标记点点击 / 上下滑）" }
+        addBtn.setOnClickListener { showAddActionDialog() }
+        card.addView(addBtn, matchWrap())
+
+        val running = AutoScrollAccessibilityService.isActionLoopRunning()
+        card.addView(TextView(this).apply {
+            text = "循环状态：${if (running) "运行中" else "已停止"}"
+            textSize = 12f
+        }, matchWrap())
+        val loopBtn = Button(this).apply {
+            text = if (running) "停止循环" else "启动循环（循环执行）"
+        }
+        loopBtn.setOnClickListener {
+            if (AutoScrollAccessibilityService.isActionLoopRunning()) {
+                AutoScrollAccessibilityService.stopActionLoop()
+            } else {
+                if (actions.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "请先添加至少一条动作", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val ok = AutoScrollAccessibilityService.startActionLoop()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "循环已启动" else "无障碍服务未连接，请先在设置里开启服务",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            render()
+        }
+        card.addView(loopBtn, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /** 添加一条动作：等待秒数 + 动作类型 + 标记点。 */
+    private fun showAddActionDialog() {
+        val markers = ActionModels.decodeMarkers(prefs.markersJson)
+        if (markers.isEmpty()) {
+            Toast.makeText(this, "请先「屏幕取点」添加至少一个标记点", Toast.LENGTH_LONG).show()
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
+        box.addView(TextView(this).apply { text = "执行这条动作前等待几秒" })
+        val delayInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("5")
+            setSingleLine(true)
+        }
+        box.addView(delayInput)
+        box.addView(TextView(this).apply { text = "动作类型" })
+        val typeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_item,
+                ActionModels.TYPE_LABELS
+            )
+        }
+        box.addView(typeSpinner)
+        box.addView(TextView(this).apply { text = "在哪个标记点执行" })
+        val markerSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_item,
+                markers.map { it.name }
+            )
+        }
+        box.addView(markerSpinner)
+
+        AlertDialog.Builder(this)
+            .setTitle("添加动作")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                val secs = delayInput.text.toString().toIntOrNull()?.coerceIn(1, 3600) ?: 5
+                val type = ActionModels.typeAt(typeSpinner.selectedItemPosition)
+                val marker = markers.getOrNull(markerSpinner.selectedItemPosition)
+                    ?: return@setPositiveButton
+                val list = ActionModels.decodeActions(prefs.timedActionsJson)
+                list.add(TimedAction(secs, type, marker.name))
+                prefs.timedActionsJson = ActionModels.encodeActions(list)
+                Toast.makeText(this, "已添加：等 $secs 秒 → ${ActionModels.typeLabel(type)} @ ${marker.name}", Toast.LENGTH_SHORT).show()
+                render()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 免费版总开关：只保留一个开关，模式 / 关键词全部收进高级设置。 */
+    private fun addSimpleGlobalCard() {
+        val card = card()
+        card.addView(sectionLabel("总开关"))
+        val master = Switch(this).apply {
+            text = "启用自动滑动"
+            isChecked = prefs.masterEnabled
+        }
+        master.setOnCheckedChangeListener { _, checked ->
+            prefs.masterEnabled = checked
+            if (checked) ForegroundController.ensureStarted(this@MainActivity)
+        }
+        card.addView(master, matchWrap())
+        card.addView(TextView(this).apply {
+            text = "四个 App 各自的开关在上方卡片里；关掉总开关会一次性停止全部自动操作。"
+            textSize = 11f
+        }, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /** 高级设置默认折叠，避免普通用户面对一堆用不上的配置。 */
+    private fun addAdvancedSettingsCard() {
+        val card = card()
+        val toggle = Button(this).apply { text = "高级设置（一般不需要改）" }
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        toggle.setOnClickListener {
+            if (inner.visibility == View.VISIBLE) {
+                inner.visibility = View.GONE
+                toggle.text = "高级设置（一般不需要改）"
+            } else {
+                if (inner.childCount == 0) {
+                    renderTarget = inner
+                    addProfilePackageCard()
+                    addKeywordCard()
+                    addTargetsCard()
+                    addCustomPackageCard()
+                    addPermissionCard()
+                    renderTarget = container
+                }
+                inner.visibility = View.VISIBLE
+                toggle.text = "收起高级设置"
+            }
+        }
+        card.addView(toggle, matchWrap())
+        card.addView(inner, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /** 万一商店渠道包名不同，可在这里校准四个固定 App 的包名。 */
+    private fun addProfilePackageCard() {
+        val card = card()
+        card.addView(sectionLabel("固定 App 包名校准"))
+        card.addView(TextView(this).apply {
+            text = "已内置官方包名，通常不用改。若某个 App 完全不生效，可对照手机里实际的包名修改后保存。"
+            textSize = 11f
+        }, matchWrap())
+        for (p in AppProfiles.ALL) {
+            card.addView(TextView(this).apply { text = p.name; textSize = 12f }, matchWrap())
+            val input = EditText(this).apply {
+                setText(prefs.getProfilePackage(p.key))
+                hint = p.name
+                setSingleLine(true)
+            }
+            card.addView(input, matchWrap())
+            val btn = Button(this).apply { text = "保存包名" }
+            btn.setOnClickListener {
+                val value = input.text.toString()
+                if (value.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "包名不能为空", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                prefs.setProfilePackage(p.key, value)
+                Toast.makeText(this@MainActivity, "${p.name} 包名已保存", Toast.LENGTH_SHORT).show()
+            }
+            card.addView(btn, matchWrap())
+        }
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 未授权时的激活区，激活码由服务端校验。 */
@@ -254,7 +551,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(redeemButton, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 已激活状态下的授权信息卡片。 */
@@ -284,7 +581,7 @@ class MainActivity : Activity() {
             syncLicense()
         }
         card.addView(changeButton, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 购买区：三个档位、支付渠道、订单状态查询。 */
@@ -376,7 +673,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(queryButton, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 创建订单、下载并显示二维码，同时开始轮询。 */
@@ -786,7 +1083,7 @@ class MainActivity : Activity() {
                 "出现「上滑继续看下一集」时自动上滑。正片与广告期间不会滑动。"
             textSize = 12f
         }, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 识别关键词编辑区：定时/智能模式一组，短剧广告模式一组。 */
@@ -899,7 +1196,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "已保存，返回短剧界面即可生效", Toast.LENGTH_SHORT).show()
         }
         card.addView(saveButton, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 预置目标与自定义目标列表。 */
@@ -917,7 +1214,7 @@ class MainActivity : Activity() {
         for (target in targets.values) {
             card.addView(buildTargetRow(target), matchWrap())
         }
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 构造单个目标应用配置行。 */
@@ -1046,7 +1343,7 @@ class MainActivity : Activity() {
             render()
         }
         card.addView(addButton, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 权限跳转与常驻/悬浮控制区。 */
@@ -1104,7 +1401,7 @@ class MainActivity : Activity() {
         }
         card.addView(pauseButton, matchWrap())
 
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 底部调试信息与免责声明。 */
@@ -1144,15 +1441,15 @@ class MainActivity : Activity() {
         }
 
         card.addView(TextView(this).apply {
-            text = "停在短剧界面时，可对照「当前识别状态」判断为何没滑动。"
+            text = "停在目标 App 界面时，可对照下方诊断判断为何没滑动；「当前生效」在上方四个卡片里显示。"
             textSize = 11f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.4.4-test（免费功能测试版 · 无付费与授权）"
+                "版本 1.5.0-test（免费功能测试版 · 四个固定 App · 无付费与授权）"
             } else {
-                "版本 1.4.4（付费版 · 服务地址内置）"
+                "版本 1.5.0（付费版 · 服务地址内置）"
             }
             textSize = 11f
         }, matchWrap())
@@ -1161,7 +1458,7 @@ class MainActivity : Activity() {
             text = "使用风险由用户自行承担，请遵守各平台用户协议。"
             textSize = 11f
         }, matchWrap())
-        container.addView(card, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 每秒刷新前台包名与无障碍开关状态，便于用户排查。 */
@@ -1179,7 +1476,7 @@ class MainActivity : Activity() {
                     else "${(System.currentTimeMillis() - prefs.lastEventAtMillis) / 1000L} 秒前"
                     diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
                     diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 应用窗口 ${prefs.lastEventWindowCount} 个 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
-                    diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字，已启用定时兜底）" }}"
+                    diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字）" }}"
                 }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }

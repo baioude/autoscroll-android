@@ -185,6 +185,40 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_LAST_EVENT_WINDOW_COUNT, 0)
         set(value) = sp.edit().putInt(KEY_LAST_EVENT_WINDOW_COUNT, value).apply()
 
+    /* ---------- 四个固定 App 的专属配置（免费功能测试版） ---------- */
+
+    /** 某个固定 App 的包名；默认用查证过的官方包名，高级设置里可覆盖。 */
+    fun getProfilePackage(key: String): String =
+        sp.getString("${KEY_PROFILE_PACKAGE}_$key", AppProfiles.defaultPackage(key))
+            ?: AppProfiles.defaultPackage(key)
+
+    fun setProfilePackage(key: String, value: String) {
+        sp.edit().putString("${KEY_PROFILE_PACKAGE}_$key", value.trim()).apply()
+    }
+
+    /** 四个固定 App 默认全部启用，用户不用逐个「启用 → 保存」。 */
+    fun isProfileEnabled(key: String): Boolean =
+        sp.getBoolean("${KEY_PROFILE_ENABLED}_$key", true)
+
+    fun setProfileEnabled(key: String, value: Boolean) {
+        sp.edit().putBoolean("${KEY_PROFILE_ENABLED}_$key", value).apply()
+    }
+
+    /** 汽水音乐：用户用「屏幕取点」保存的标记点 JSON。 */
+    var markersJson: String
+        get() = sp.getString(KEY_MARKERS_JSON, "") ?: ""
+        set(value) = sp.edit().putString(KEY_MARKERS_JSON, value).apply()
+
+    /** 汽水音乐：循环动作序列 JSON。 */
+    var timedActionsJson: String
+        get() = sp.getString(KEY_TIMED_ACTIONS_JSON, "") ?: ""
+        set(value) = sp.edit().putString(KEY_TIMED_ACTIONS_JSON, value).apply()
+
+    /** 最近一次命中的固定 App 名称，供首屏显示当前生效项。 */
+    var lastActiveProfile: String
+        get() = sp.getString(KEY_LAST_ACTIVE_PROFILE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_ACTIVE_PROFILE, value).apply()
+
     /**
      * 一次性保存服务端授权快照，避免多次 apply 造成状态不一致。
      *
@@ -307,6 +341,11 @@ class Prefs(context: Context) {
         private const val KEY_LAST_EVENT_TEXT_COUNT = "last_event_text_count"
         private const val KEY_LAST_EVENT_SAMPLE = "last_event_sample"
         private const val KEY_LAST_EVENT_WINDOW_COUNT = "last_event_window_count"
+        private const val KEY_PROFILE_PACKAGE = "profile_package"
+        private const val KEY_PROFILE_ENABLED = "profile_enabled"
+        private const val KEY_MARKERS_JSON = "markers_json"
+        private const val KEY_TIMED_ACTIONS_JSON = "timed_actions_json"
+        private const val KEY_LAST_ACTIVE_PROFILE = "last_active_profile"
         private const val KEY_CUSTOM_PACKAGES = "custom_packages"
         private const val KEY_TARGET_ENABLED = "target_enabled"
         private const val KEY_TARGET_INTERVAL = "target_interval"

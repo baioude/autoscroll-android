@@ -2,40 +2,43 @@ package com.autoscroll.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.accessibilityservice.GestureDescription
 
 /**
  * 无障碍服务核心。
  *
- * 负责：监听前台包名与窗口变化、识别锁屏、派发模拟上滑手势。
- * 具体的滑动时机由 [ScrollEngine] 决定。
+ * 免费功能测试版走 [ProfileEngine]：只认四个固定 App 的专属行为，
+ * 完全停用旧的 [ScrollEngine]（关键词 / 三态 / 定时兜底），避免两套逻辑
+ * 同时判定造成重复上滑或在正片播放中打断。
  *
  * 文本采集刻意遍历所有应用窗口并排除本 App 自身窗口：本 App 有常驻悬浮按钮，
- * 它是最上层可交互窗口，若直接用 rootInActiveWindow，拿到的会是本 App 的窗口树
- * （诊断里出现「自动滑动助手 / 免费测试版」等字样），目标短剧 App 的
- * 「上滑继续观看短剧」反而读不到，识别链永远停在等待态、一次都不滑。
+ * 它是最上层可交互窗口，若直接用 rootInActiveWindow，拿到的会是本 App 的窗口树，
+ * 目标 App 的「上滑继续观看短剧」反而读不到。
  */
-class AutoScrollAccessibilityService : AccessibilityService() {
+class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
 
     private lateinit var prefs: Prefs
     private lateinit var licenseManager: LicenseManager
     private lateinit var engine: ScrollEngine
+    private var profileEngine: ProfileEngine? = null
     private val handler = Handler(Looper.getMainLooper())
     private var screenReceiver: BroadcastReceiver? = null
 
     /** 一次事件采集到的窗口快照：已排除本 App 自身窗口。 */
     private data class WindowSnapshot(
         val texts: List<String>,
+        val lowerTexts: List<String>,
         val roots: List<AccessibilityNodeInfo>,
         val topAppPackage: String
     )
@@ -46,8 +49,19 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         prefs = Prefs(this)
         licenseManager = LicenseManager(prefs)
         engine = ScrollEngine(prefs, ::performSwipe, { licenseManager.isLicensed })
-        activeEngine = engine
-        stopCallback = { engine.stop() }
+        // 免费版绝不把旧引擎挂到静态引用上：否则 MainActivity 的
+        // onLicenseChanged 会经它启动 ticker，与专属引擎重复滑动。
+        if (!ServerConfig.FREE_TEST_BUILD) activeEngine = engine
+        stopCallback = {
+            engine.stop()
+            profileEngine?.stopActionLoop()
+        }
+
+        if (ServerConfig.FREE_TEST_BUILD) {
+            val pe = ProfileEngine(prefs, this)
+            profileEngine = pe
+            activeProfileEngine = pe
+        }
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -56,8 +70,8 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF -> engine.onScreenStateChanged(false)
-                    Intent.ACTION_SCREEN_ON -> engine.onScreenStateChanged(true)
+                    Intent.ACTION_SCREEN_OFF -> onScreenState(false)
+                    Intent.ACTION_SCREEN_ON -> onScreenState(true)
                 }
             }
         }
@@ -65,7 +79,20 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
         ForegroundController.ensureStarted(this)
         testSwipeAction = { dispatchSwipeGesture() }
-        engine.start()
+        if (ServerConfig.FREE_TEST_BUILD) {
+            // 已配置过汽水音乐动作序列时，服务一起来就恢复循环（重复调用无副作用）。
+            profileEngine?.startActionLoop()
+        } else {
+            engine.start()
+        }
+    }
+
+    private fun onScreenState(on: Boolean) {
+        if (ServerConfig.FREE_TEST_BUILD) {
+            if (on) profileEngine?.startActionLoop() else profileEngine?.stopActionLoop()
+        } else {
+            engine.onScreenStateChanged(on)
+        }
     }
 
     override fun onServiceConnected() {
@@ -81,8 +108,9 @@ class AutoScrollAccessibilityService : AccessibilityService() {
             AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
         serviceInfo = info
         // 无障碍服务被系统中断后恢复时只回调 onServiceConnected，需重新启动轮询。
-        // 显式复核授权，配合 ScrollEngine.start() 内部门禁，两处都不能绕过。
-        if (licenseManager.isLicensed) {
+        if (ServerConfig.FREE_TEST_BUILD) {
+            profileEngine?.startActionLoop()
+        } else if (licenseManager.isLicensed) {
             engine.start()
         } else {
             engine.stop()
@@ -93,19 +121,30 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         if (event == null) return
         val snapshot = collectWindowSnapshot()
         var observed = snapshot.topAppPackage
-        // 窗口列表暂不可用时，退回窗口状态事件里的包名；桌面 / 系统界面事件一律忽略，
-        // 否则会不断重置三态，导致「等待识别」且永不滑动。
+        // 窗口列表暂不可用时，退回窗口状态事件里的包名；桌面 / 系统界面事件一律忽略。
         if (observed.isEmpty() &&
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         ) {
             val pkg = event.packageName?.toString().orEmpty()
-            if (isRealAppPackage(pkg)) observed = pkg
+            if (isRealAppPackage(pkg) &&
+                (!ServerConfig.FREE_TEST_BUILD || isProfileOwnPackage(pkg))
+            ) observed = pkg
         }
         if (observed.isNotEmpty() && observed != prefs.foregroundPackage) {
             prefs.foregroundPackage = observed
-            engine.onForegroundChanged(observed)
+            if (!ServerConfig.FREE_TEST_BUILD) engine.onForegroundChanged(observed)
         }
-        engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
+        if (ServerConfig.FREE_TEST_BUILD) {
+            // 免费版：只更新诊断字段 + 交给四个固定 App 的专属引擎。
+            prefs.lastEventAtMillis = System.currentTimeMillis()
+            prefs.lastEventPackage = observed
+            prefs.lastEventTextCount = snapshot.texts.size
+            prefs.lastEventSample = snapshot.texts.joinToString(" | ").take(80)
+            prefs.lastEventWindowCount = snapshot.roots.size
+            profileEngine?.onWindowSnapshot(observed, snapshot.lowerTexts, snapshot.roots)
+        } else {
+            engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
+        }
     }
 
     /**
@@ -116,17 +155,22 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         if (pkg.isEmpty() || pkg == packageName) return false
         if (pkg == "android" || pkg.startsWith("com.android.systemui")) return false
         if (pkg.startsWith("com.android.inputmethod") || pkg.contains("inputmethod")) return false
-        // vivo / 各家桌面常见包名（com.bbk.launcher2、com.android.launcher3 等）
         if (pkg.contains("launcher")) return false
         return true
     }
 
+    /** 四个固定 App 的包名集合；仅用于事件兜底时的快速判定。 */
+    private fun isProfileOwnPackage(pkg: String): Boolean =
+        AppProfiles.ALL.any { prefs.getProfilePackage(it.key) == pkg }
+
     /**
      * 遍历所有应用窗口收集文本，而不是只读 rootInActiveWindow。
      * 排除本 App 自身窗口（悬浮按钮 / 设置界面），避免自干扰。
+     * 同时收集「屏幕下半部分」的文本，供短剧 / 漫剧只认视频下方的上滑提示。
      */
     private fun collectWindowSnapshot(): WindowSnapshot {
         val texts = ArrayList<String>()
+        val lowerTexts = ArrayList<String>()
         val roots = ArrayList<AccessibilityNodeInfo>()
         var topApp = ""
         try {
@@ -140,6 +184,7 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                     if (topApp.isEmpty()) topApp = pkg
                     roots.add(root)
                     engine.collectTextsInto(root, texts)
+                    collectLowerTextsInto(root, lowerTexts)
                 }
             }
         } catch (e: Exception) {
@@ -154,21 +199,51 @@ class AutoScrollAccessibilityService : AccessibilityService() {
                         if (topApp.isEmpty()) topApp = pkg
                         roots.add(fallback)
                         engine.collectTextsInto(fallback, texts)
+                        collectLowerTextsInto(fallback, lowerTexts)
                     }
                 }
             } catch (e: Exception) {
-                // 兜底也失败时保持空快照，引擎会落到 PLAYING，不会误滑。
+                // 兜底也失败时保持空快照，引擎不会误滑。
             }
         }
-        return WindowSnapshot(texts, roots, topApp)
+        return WindowSnapshot(texts, lowerTexts, roots, topApp)
+    }
+
+    /** 只收集节点顶部位于屏幕下半区的文本，避免顶部标题 / 常驻按钮误触发。 */
+    private fun collectLowerTextsInto(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+        collectLowerTextsInternal(node, 0, IntArray(1), out)
+    }
+
+    private fun collectLowerTextsInternal(
+        node: AccessibilityNodeInfo?,
+        depth: Int,
+        visited: IntArray,
+        out: MutableList<String>
+    ) {
+        if (node == null || depth > 14 || visited[0] >= 800 || out.size >= 200) return
+        visited[0]++
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val threshold = (resources.displayMetrics.heightPixels * AppProfiles.LOWER_AREA_RATIO).toInt()
+        if (!bounds.isEmpty && bounds.top >= threshold) {
+            val t = node.text?.toString().orEmpty()
+            if (t.isNotEmpty()) out.add(t)
+            val d = node.contentDescription?.toString().orEmpty()
+            if (d.isNotEmpty() && d != t) out.add(d)
+        }
+        for (i in 0 until node.childCount) {
+            collectLowerTextsInternal(node.getChild(i), depth + 1, visited, out)
+        }
     }
 
     override fun onInterrupt() {
         engine.stop()
+        profileEngine?.stopActionLoop()
     }
 
     override fun onDestroy() {
         engine.stop()
+        profileEngine?.stopActionLoop()
         markConnected(false)
         screenReceiver?.let {
             try {
@@ -179,25 +254,21 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         }
         screenReceiver = null
         activeEngine = null
+        activeProfileEngine = null
         stopCallback = null
         testSwipeAction = null
+        profileEngine = null
         super.onDestroy()
     }
 
-    /**
-     * 构造一条从屏幕 75% 高度滑到 25% 高度的轨迹，持续 300 毫秒。
-     * 坐标每次从 DisplayMetrics 实时获取，兼容横竖屏切换和不同分辨率。
-     */
-    private fun performSwipe(): Boolean {
-        // 派发手势前最后一道门禁，防止引擎状态与授权状态出现短暂不一致。
-        if (!licenseManager.isLicensed || !prefs.masterEnabled || prefs.paused) return false
-        return dispatchSwipeGesture()
-    }
+    /* ---------------- GestureSink：四个固定 App 的手势能力 ---------------- */
 
-    /** 只负责构造并派发上滑手势，不含业务门禁，供引擎与「立即滑动一次」自检共用。 */
-    private fun dispatchSwipeGesture(): Boolean {
-        // 手势派发能力由 res/xml/accessibility_service_config.xml 的
-        // android:canPerformGestures="true" 声明；dispatchGesture 会返回是否派发成功。
+    /** 派发前的统一门禁：总开关、暂停态、授权态都必须满足。 */
+    private fun gestureAllowed(): Boolean =
+        licenseManager.isLicensed && prefs.masterEnabled && !prefs.paused
+
+    override fun swipeUpCenter(): Boolean {
+        if (!gestureAllowed()) return false
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()
         val height = metrics.heightPixels.toFloat()
@@ -205,9 +276,35 @@ class AutoScrollAccessibilityService : AccessibilityService() {
             moveTo(width / 2f, height * 0.75f)
             lineTo(width / 2f, height * 0.25f)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, GESTURE_DURATION_MS)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchPath(path, GESTURE_DURATION_MS)
+    }
 
+    override fun tap(x: Float, y: Float): Boolean {
+        if (!gestureAllowed()) return false
+        // StrokeDescription 需要有效轨迹；1 像素位移 + 60ms 会被系统识别为点击。
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 1f, y + 1f)
+        }
+        return dispatchPath(path, TAP_DURATION_MS)
+    }
+
+    override fun swipeAt(x: Float, y: Float, up: Boolean): Boolean {
+        if (!gestureAllowed()) return false
+        val height = resources.displayMetrics.heightPixels.toFloat()
+        val span = height * 0.16f
+        val fromY = (if (up) y + span else y - span).coerceIn(8f, height - 8f)
+        val toY = (if (up) y - span else y + span).coerceIn(8f, height - 8f)
+        val path = Path().apply {
+            moveTo(x, fromY)
+            lineTo(x, toY)
+        }
+        return dispatchPath(path, GESTURE_DURATION_MS)
+    }
+
+    private fun dispatchPath(path: Path, duration: Long): Boolean {
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 super.onCompleted(gestureDescription)
@@ -219,8 +316,30 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         }, handler)
     }
 
+    /**
+     * 构造一条从屏幕 75% 高度滑到 25% 高度的轨迹，持续 300 毫秒。
+     * 仅供旧的 ScrollEngine 与「立即滑动一次」自检共用。
+     */
+    private fun performSwipe(): Boolean {
+        if (!gestureAllowed()) return false
+        return dispatchSwipeGesture()
+    }
+
+    /** 只负责构造并派发上滑手势，不含业务门禁，供「立即滑动一次」自检使用。 */
+    private fun dispatchSwipeGesture(): Boolean {
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels.toFloat()
+        val height = metrics.heightPixels.toFloat()
+        val path = Path().apply {
+            moveTo(width / 2f, height * 0.75f)
+            lineTo(width / 2f, height * 0.25f)
+        }
+        return dispatchPath(path, GESTURE_DURATION_MS)
+    }
+
     companion object {
         private const val GESTURE_DURATION_MS = 300L
+        private const val TAP_DURATION_MS = 60L
 
         /** 服务是否真正连接。比读 Settings.Secure 可靠，部分 ROM 不写或改写该值。 */
         @Volatile
@@ -235,6 +354,22 @@ class AutoScrollAccessibilityService : AccessibilityService() {
         /** 当前存活的滑动引擎，供界面在授权状态变化时立即停机或恢复。 */
         @Volatile
         private var activeEngine: ScrollEngine? = null
+
+        /** 四个固定 App 的专属引擎，供界面启停汽水音乐动作循环。 */
+        @Volatile
+        private var activeProfileEngine: ProfileEngine? = null
+
+        fun startActionLoop(): Boolean {
+            val pe = activeProfileEngine ?: return false
+            pe.startActionLoop()
+            return pe.isActionLoopRunning()
+        }
+
+        fun stopActionLoop() {
+            activeProfileEngine?.stopActionLoop()
+        }
+
+        fun isActionLoopRunning(): Boolean = activeProfileEngine?.isActionLoopRunning() ?: false
 
         /**
          * 授权失效时由 MainActivity 主动调用的停止回调。
@@ -251,7 +386,12 @@ class AutoScrollAccessibilityService : AccessibilityService() {
 
         /** 授权状态变化时由 MainActivity 调用；服务未启动时静默忽略。 */
         fun onLicenseChanged(licensed: Boolean) {
-            activeEngine?.onLicenseChanged(licensed)
+            if (ServerConfig.FREE_TEST_BUILD) {
+                if (licensed) activeProfileEngine?.startActionLoop()
+                else activeProfileEngine?.stopActionLoop()
+            } else {
+                activeEngine?.onLicenseChanged(licensed)
+            }
         }
     }
 }

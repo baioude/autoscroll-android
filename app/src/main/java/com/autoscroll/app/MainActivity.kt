@@ -348,7 +348,7 @@ class MainActivity : Activity() {
         card.addView(scanButton, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "灵敏度标定（真机必看）：默认阈值 72%。若第 ⑥ 行显示「相似度 60% 但没滑」，说明提示条在真机上得分偏低，把阈值调到比它略低（如 55%）即可；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
+            text = "灵敏度标定（真机必看）：默认阈值 66%。若第 ⑥ 行显示「相似度 60% 但没滑」，说明提示条在真机上得分偏低，把阈值调到比它略低（如 55%）即可；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
             textSize = 11f
         }, matchWrap())
 
@@ -361,7 +361,7 @@ class MainActivity : Activity() {
         card.addView(thresholdInput, matchWrap())
         val thresholdButton = Button(this).apply { text = "保存灵敏度" }
         thresholdButton.setOnClickListener {
-            val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 72
+            val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 66
             prefs.visualThresholdPermille = pct * 10
             AutoScrollAccessibilityService.applyVisualThreshold()
             toast("命中阈值已设为 $pct%，下一帧生效")

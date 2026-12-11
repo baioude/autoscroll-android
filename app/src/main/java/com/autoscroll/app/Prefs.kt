@@ -256,11 +256,11 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putInt(KEY_VISUAL_SCAN_COUNT, value).apply()
 
     /**
-     * 图像识别命中阈值（千分制，400~950），默认 720 即 0.72。
+     * 图像识别命中阈值（千分制，400~950），默认 660 即 0.66。
      * 真机标定时用户可直接在界面调整，无需重新发版。
      */
     var visualThresholdPermille: Int
-        get() = sp.getInt(KEY_VISUAL_THRESHOLD, 720).coerceIn(400, 950)
+        get() = sp.getInt(KEY_VISUAL_THRESHOLD, 660).coerceIn(400, 950)
         set(value) = sp.edit().putInt(KEY_VISUAL_THRESHOLD, value.coerceIn(400, 950)).apply()
 
     /** 最近一次真实命中窗口的模板尺度；-1 表示无有效窗口。 */

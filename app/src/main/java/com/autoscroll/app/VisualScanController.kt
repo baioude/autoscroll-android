@@ -43,13 +43,16 @@ class VisualScanController(
     private var consecutiveHits = 0
     private var latched = false
     private var blackFrameStreak = 0
-    private var pipelineOk = true
+    private var lowScoreStreak = 0
+    // 必须与 ProfileEngine.visualPipelineAvailable 的初值 false 一致：
+    // 否则首帧正常帧会被 postPipeline 的「值未变化就跳过」短路，
+    // 引擎永远收不到 onPipelineChanged(true)，旧的文字判定默认仍在跑。
+    private var pipelineOk = false
     private var screenOn = true
 
     /** 由界面开关控制；关闭时循环空转，不截屏。 */
     @Volatile
     var enabled: Boolean = true
-
     val isSupported: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && detector?.isReady == true
 
@@ -79,6 +82,7 @@ class VisualScanController(
         consecutiveHits = 0
         latched = false
         blackFrameStreak = 0
+        lowScoreStreak = 0
     }
 
     /** 界面改动阈值后立即作用于下一帧；detector 是唯一判定点。 */
@@ -237,6 +241,21 @@ class VisualScanController(
         prefs.lastVisualStatus = res.reason
         postPipeline(true)
 
+        // 可观测信号：画面里有黑横幅候选窗口（scale>=0 表示门控通过），分数却长期
+        // 落在阈值下方 —— 真机上阈值偏高时会「永不滑动且无任何异常」。
+        // 这时直接给出可执行的调阈值建议，而不是让用户以为功能坏了。
+        if (!res.hit && res.scale >= 0f && res.score >= LOW_SCORE_HINT) {
+            lowScoreStreak++
+            if (lowScoreStreak >= LOW_SCORE_FRAMES) {
+                val suggest = ((res.score - 0.05f) * 100).toInt().coerceIn(40, 95)
+                prefs.lastVisualStatus =
+                    "疑似提示条但相似度不足（${(res.score * 100).toInt()}% < " +
+                        "阈值 ${(detector?.hitThreshold?.times(100))?.toInt()}%）：建议把灵敏度调到 $suggest%"
+            }
+        } else {
+            lowScoreStreak = 0
+        }
+
         val now = SystemClock.elapsedRealtime()
         if (now - lastSwipeElapsed < SWIPE_COOLDOWN_MS) return
 
@@ -291,6 +310,8 @@ class VisualScanController(
         private const val CONSECUTIVE_HITS = 2
         private const val SWIPE_COOLDOWN_MS = 7000L
         private const val BLACK_FRAMES_TO_DEGRADE = 3
+        private const val LOW_SCORE_HINT = 0.45f
+        private const val LOW_SCORE_FRAMES = 2
 
         // 用字面量，避免低版本引用 API 34 才有的常量。
         private const val ERR_INTERVAL_SHORT = 3

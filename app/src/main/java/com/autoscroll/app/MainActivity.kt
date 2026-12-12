@@ -298,7 +298,7 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 图像识别主卡（1.6.0-test）：不再靠读文字，而是周期性截屏、用提示条图像做特征匹配，
+     * 图像识别主卡（1.7.0-test）：不再靠读文字，而是周期性截屏、用提示条图像做特征匹配，
      * 命中「上滑继续观看短剧」就上滑。提供「立即识别一次」让用户当场验证检测器是否工作。
      */
     private fun addVisualDetectCard() {
@@ -348,7 +348,7 @@ class MainActivity : Activity() {
         card.addView(scanButton, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "灵敏度标定（真机必看）：默认阈值 66%。若第 ⑥ 行显示「相似度 60% 但没滑」，说明提示条在真机上得分偏低，把阈值调到比它略低（如 55%）即可；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
+            text = "灵敏度标定（真机必看）：默认阈值 72%。若第 ⑥ 行显示「相似度 65% 但没滑」，说明提示条在真机上得分偏低，可微调阈值；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
             textSize = 11f
         }, matchWrap())
 
@@ -361,7 +361,7 @@ class MainActivity : Activity() {
         card.addView(thresholdInput, matchWrap())
         val thresholdButton = Button(this).apply { text = "保存灵敏度" }
         thresholdButton.setOnClickListener {
-            val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 66
+            val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 72
             prefs.visualThresholdPermille = pct * 10
             AutoScrollAccessibilityService.applyVisualThreshold()
             toast("命中阈值已设为 $pct%，下一帧生效")
@@ -369,7 +369,7 @@ class MainActivity : Activity() {
         card.addView(thresholdButton, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "自检用法：把手机停在出现「上滑继续观看短剧」的画面，回到本页点上方按钮，再看「实时识别」第 ⑥ 行。相似度接近或超过阈值就是命中；若显示「近乎全黑」，说明该 App 禁止截屏，请开启「兼容模式」或「定时兜底」。"
+            text = "自检用法：把手机停在出现「上滑继续观看短剧 / 剧集」的画面，回到本页点上方按钮，再看「实时识别」第 ⑥ 行。相似度接近或超过阈值就是命中；若显示「近乎全黑」，说明该 App 禁止截屏，请开启「兼容模式」或「定时兜底」。竖屏看底部提示条，横屏看右上角提示条；若 ⑥ 行的方向 / ROI / 模板集与实际方向不符，或门控通过数为 0，先对照第 ⑥ 行排查方向自适应 ROI 与模板集。"
             textSize = 11f
         }, matchWrap())
         renderTarget.addView(card, matchWrap())
@@ -1661,7 +1661,7 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.6.0-test（免费功能测试版 · 截屏图像识别 · 实时诊断 · 定时兜底）"
+                "版本 1.7.0-test（免费功能测试版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底）"
             } else {
                 "版本 1.5.2（付费版 · 服务地址内置）"
             }
@@ -1705,7 +1705,11 @@ class MainActivity : Activity() {
                     liveVisualText?.text = "⑥ 图像识别：$vAgo ｜ 相似度 " +
                         "${prefs.lastVisualScorePermille / 10f}%（阈值 ${prefs.visualThresholdPermille / 10f}%）｜ " +
                         "${if (prefs.lastVisualHit) "命中 ✓" else "未命中"} ｜ " +
-                        "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus}"
+                        "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus} ｜ " +
+                        "方向 ${prefs.lastVisualOrientation.ifEmpty { "-" }} ｜ " +
+                        "ROI ${prefs.lastVisualRoi.ifEmpty { "-" }} ｜ " +
+                        "模板集 ${prefs.lastVisualTemplateSet.ifEmpty { "-" }} ｜ " +
+                        "门控 ${prefs.lastVisualGatePassed}/${prefs.lastVisualGateTotal}"
                 }
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }

@@ -215,7 +215,7 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_TIMED_FALLBACK_SECONDS, 30)
         set(value) = sp.edit().putInt(KEY_TIMED_FALLBACK_SECONDS, value).apply()
 
-    /* ---------- 图像识别（免费功能测试版 · 1.6.0-test） ---------- */
+    /* ---------- 图像识别（免费功能测试版 · 1.7.0-test） ---------- */
 
     /** 图像识别主开关：默认开启。命中「上滑继续观看短剧」提示条图像时自动上滑。 */
     var visualDetectEnabled: Boolean
@@ -256,17 +256,42 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putInt(KEY_VISUAL_SCAN_COUNT, value).apply()
 
     /**
-     * 图像识别命中阈值（千分制，400~950），默认 660 即 0.66。
+     * 图像识别命中阈值（千分制，400~950），默认 720 即 0.72。
      * 真机标定时用户可直接在界面调整，无需重新发版。
      */
     var visualThresholdPermille: Int
-        get() = sp.getInt(KEY_VISUAL_THRESHOLD, 660).coerceIn(400, 950)
+        get() = sp.getInt(KEY_VISUAL_THRESHOLD, 720).coerceIn(400, 950)
         set(value) = sp.edit().putInt(KEY_VISUAL_THRESHOLD, value.coerceIn(400, 950)).apply()
 
     /** 最近一次真实命中窗口的模板尺度；-1 表示无有效窗口。 */
     var lastVisualScale: Float
         get() = sp.getFloat(KEY_LAST_VISUAL_SCALE, -1f)
         set(value) = sp.edit().putFloat(KEY_LAST_VISUAL_SCALE, value).apply()
+
+    /** 最近一帧的方向（竖屏 / 横屏）。 */
+    var lastVisualOrientation: String
+        get() = sp.getString(KEY_LAST_VISUAL_ORIENTATION, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_VISUAL_ORIENTATION, value).apply()
+
+    /** 最近一帧生效的 ROI 归一化区间描述。 */
+    var lastVisualRoi: String
+        get() = sp.getString(KEY_LAST_VISUAL_ROI, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_VISUAL_ROI, value).apply()
+
+    /** 最近一帧生效的模板集（A/短剧 或 B/剧集）。 */
+    var lastVisualTemplateSet: String
+        get() = sp.getString(KEY_LAST_VISUAL_TEMPLATE_SET, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_VISUAL_TEMPLATE_SET, value).apply()
+
+    /** 最近一帧门控通过的候选窗口数。 */
+    var lastVisualGatePassed: Int
+        get() = sp.getInt(KEY_LAST_VISUAL_GATE_PASSED, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_VISUAL_GATE_PASSED, value).apply()
+
+    /** 最近一帧 ROI 内枚举的候选窗口总数（0 表示 ROI 内无候选窗口）。 */
+    var lastVisualGateTotal: Int
+        get() = sp.getInt(KEY_LAST_VISUAL_GATE_TOTAL, 0)
+        set(value) = sp.edit().putInt(KEY_LAST_VISUAL_GATE_TOTAL, value).apply()
 
     /* ---------- 四个固定 App 的专属配置（免费功能测试版） ---------- */
 
@@ -439,6 +464,11 @@ class Prefs(context: Context) {
         private const val KEY_VISUAL_SCAN_COUNT = "visual_scan_count"
         private const val KEY_VISUAL_THRESHOLD = "visual_threshold"
         private const val KEY_LAST_VISUAL_SCALE = "last_visual_scale"
+        private const val KEY_LAST_VISUAL_ORIENTATION = "last_visual_orientation"
+        private const val KEY_LAST_VISUAL_ROI = "last_visual_roi"
+        private const val KEY_LAST_VISUAL_TEMPLATE_SET = "last_visual_template_set"
+        private const val KEY_LAST_VISUAL_GATE_PASSED = "last_visual_gate_passed"
+        private const val KEY_LAST_VISUAL_GATE_TOTAL = "last_visual_gate_total"
         private const val KEY_PROFILE_PACKAGE = "profile_package"
         private const val KEY_PROFILE_ENABLED = "profile_enabled"
         private const val KEY_MARKERS_JSON = "markers_json"

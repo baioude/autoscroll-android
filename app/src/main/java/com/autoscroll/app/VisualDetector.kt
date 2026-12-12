@@ -2,6 +2,7 @@ package com.autoscroll.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import java.io.DataInputStream
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -19,6 +20,11 @@ import kotlin.math.sqrt
  * @param nearlyBlack 原始灰度图是否近乎全黑（FLAG_SECURE / 截屏失败 / 息屏的候选信号）
  * @param released    是否跌破释放阈值，供上层滞回状态机解锁
  * @param scale       命中的模板尺度；-1 表示没有真实命中窗口（黑帧 / 异常 / 门控全拒）
+ * @param orientation 本帧方向（竖屏 / 横屏），供首屏诊断
+ * @param roi         本帧生效的 ROI 归一化区间描述
+ * @param templateSet 本帧生效的模板集（A/短剧 或 B/剧集）
+ * @param gatePassed  门控通过的候选窗口数
+ * @param gateTotal   ROI 内枚举的候选窗口总数
  */
 data class DetectionResult(
     val hit: Boolean,
@@ -28,7 +34,28 @@ data class DetectionResult(
     val reason: String,
     val nearlyBlack: Boolean = false,
     val released: Boolean = false,
-    val scale: Float = -1f
+    val scale: Float = -1f,
+    val orientation: String = "",
+    val roi: String = "",
+    val templateSet: String = "",
+    val gatePassed: Int = 0,
+    val gateTotal: Int = 0
+)
+
+/**
+ * 方向自适应 ROI 规格（方案 B 锁定值）。
+ *
+ * 两套规格共用 **整图按 screenWidth=180 宽归一化** 的确定性降采样管线，
+ * 只切换 ROI 区间、暗背景门控阈值、模板资产与搜索步长；
+ * 绝不按 ROI 局部裁剪后再归一化。
+ */
+data class RoiSpec(
+    val screenWidth: Int,
+    val yStartRatio: Float, val yEndRatio: Float,
+    val xStartRatio: Float, val xEndRatio: Float,
+    val ctxGateT: Double,
+    val templateAsset: String,
+    val searchStep: Int
 )
 
 /**
@@ -129,9 +156,20 @@ class ZnccTemplateDetector private constructor(
         }
 
     override fun detect(screen: Bitmap): DetectionResult {
-        if (!isReady) return DetectionResult(false, 0f, 0, 0, "模板未就绪")
+        // 方向判定用 takeScreenshot 原始位图的宽高（未旋转）；两方向都是 180 宽整图归一化。
+        val spec = specFor(screen)
+        val orientation = if (spec === LANDSCAPE_SPEC) "横屏" else "竖屏"
+        val roi = String.format(
+            "y %.2f~%.2f, x %.2f~%.2f",
+            spec.yStartRatio, spec.yEndRatio, spec.xStartRatio, spec.xEndRatio
+        )
+        val templateSet = if (spec === LANDSCAPE_SPEC) "B/剧集" else "A/短剧"
+        if (!isReady) return DetectionResult(
+            false, 0f, 0, 0, "模板未就绪",
+            orientation = orientation, roi = roi, templateSet = templateSet
+        )
         return try {
-            val targetW = SCREEN_WIDTH
+            val targetW = spec.screenWidth
             val targetH = (screen.height.toLong() * targetW / screen.width).toInt().coerceAtLeast(1)
             val gray = downsampleGray(screen, targetW, targetH)
             val g = Gray(targetW, targetH, gray)
@@ -150,27 +188,36 @@ class ZnccTemplateDetector private constructor(
                 return DetectionResult(
                     false, 0f, 0, 0,
                     "截图近乎全黑（可能 FLAG_SECURE 防截屏 / 息屏）",
-                    nearlyBlack = true
+                    nearlyBlack = true,
+                    orientation = orientation, roi = roi, templateSet = templateSet
                 )
             }
 
             val ii = Integral(g.w, g.h).apply { build(g) }
-            val yStart = (g.h * LOWER_START_RATIO).toInt()
+            val yStart = (g.h * spec.yStartRatio).toInt()
+            val yEnd = (g.h * spec.yEndRatio).toInt()
+            val xStart = (g.w * spec.xStartRatio).toInt()
+            val xEnd = (g.w * spec.xEndRatio).toInt()
             var best = 0f
             var bestX = 0
             var bestY = 0
             var bestScale = -1f
             var searched = false
+            var gateTotal = 0
+            var gatePassed = 0
 
             for (t in templates) {
                 if (t.w > g.w || t.h > g.h) continue
-                val maxY = g.h - t.h
-                val maxX = g.w - t.w
+                // ROI 约束必须同时作用于 x/y 的上界：横屏提示条只在右上角。
+                val maxY = minOf(g.h - t.h, yEnd - t.h)
+                val maxX = minOf(g.w - t.w, xEnd - t.w)
                 var y = yStart
                 while (y <= maxY) {
-                    var x = 0
+                    var x = xStart
                     while (x <= maxX) {
-                        if (meanContext(ii, x, y, t.w, t.h, g.h) <= CTX_GATE_T) {
+                        gateTotal++
+                        if (meanContext(ii, x, y, t.w, t.h, g.h) <= spec.ctxGateT) {
+                            gatePassed++
                             val s = zncc(g, t, x, y, ii)
                             searched = true
                             if (s > best) {
@@ -180,26 +227,40 @@ class ZnccTemplateDetector private constructor(
                                 bestScale = t.scale
                             }
                         }
-                        x += SEARCH_STEP
+                        x += spec.searchStep
                     }
-                    y += SEARCH_STEP
+                    y += spec.searchStep
                 }
             }
 
             val hit = best >= hitThreshold
             val pct = (best * 100).roundToInt()
+            // 门控全拒 / ROI 内无候选窗口必须给出不同 reason，否则排障时只能看到「相似度 0%」。
+            val reason = when {
+                hit -> "命中提示条图像（相似度 ${pct}%）"
+                gateTotal == 0 -> "ROI 内无候选窗口（模板比 ROI 大）"
+                gatePassed == 0 -> "门控全拒 0/$gateTotal（ctx=${spec.ctxGateT.toInt()}）"
+                else -> "未命中（最高相似度 ${pct}%）"
+            }
             DetectionResult(
                 hit = hit,
                 score = best,
                 x = bestX,
                 y = bestY,
-                reason = if (hit) "命中提示条图像（相似度 ${pct}%）"
-                else "未命中（最高相似度 ${pct}%）",
+                reason = reason,
                 released = best < releaseThreshold,
-                scale = if (searched) bestScale else -1f
+                scale = if (searched) bestScale else -1f,
+                orientation = orientation,
+                roi = roi,
+                templateSet = templateSet,
+                gatePassed = gatePassed,
+                gateTotal = gateTotal
             )
         } catch (e: Throwable) {
-            DetectionResult(false, 0f, 0, 0, "截图处理失败：${e.javaClass.simpleName}")
+            DetectionResult(
+                false, 0f, 0, 0, "截图处理失败：${e.javaClass.simpleName}",
+                orientation = orientation, roi = roi, templateSet = templateSet
+            )
         }
     }
 
@@ -304,21 +365,40 @@ class ZnccTemplateDetector private constructor(
     override fun close() {}
 
     companion object {
-        private const val SCREEN_WIDTH = 180
-        private const val CTX_GATE_T = 25.0
-        private const val LOWER_START_RATIO = 0.50f
-        private const val SEARCH_STEP = 2
+        /** 竖屏：提示条在底部 y .85~1.00，暗背景门控 25，A 套「短剧」模板，step=2。 */
+        val PORTRAIT_SPEC = RoiSpec(
+            screenWidth = 180,
+            yStartRatio = 0.85f, yEndRatio = 1.00f,
+            xStartRatio = 0.00f, xEndRatio = 1.00f,
+            ctxGateT = 25.0,
+            templateAsset = "visual_templates.bin",
+            searchStep = 2
+        )
+
+        /** 横屏：提示条在右上角 x .55~.90 / y .00~.20，半透明底板需门控 70，B 套「剧集」模板，step=1。 */
+        val LANDSCAPE_SPEC = RoiSpec(
+            screenWidth = 180,
+            yStartRatio = 0.00f, yEndRatio = 0.20f,
+            xStartRatio = 0.55f, xEndRatio = 0.90f,
+            ctxGateT = 70.0,
+            templateAsset = "visual_templates_landscape.bin",
+            searchStep = 1
+        )
+
+        /** 方向判定：takeScreenshot 位图是原始方向，未旋转。 */
+        fun specFor(screen: Bitmap): RoiSpec =
+            if (screen.width > screen.height) LANDSCAPE_SPEC else PORTRAIT_SPEC
 
         /**
-         * 由「离线 BILINEAR 模板 + 确定性面积平均屏幕降采样」管线标定：
-         * 正样本最低 0.7355、负样本最高 0.6038，中点 0.6697，取 0.66 留均衡余量。
-         * 界面可调，真机可按实测相似度现场校准。
+         * 由「离线 BILINEAR 模板 + 确定性面积平均屏幕降采样」管线标定（方案 B 最终版）：
+         * 9 正 / 14 负，正最低 0.7809、负最高 0.6647、中点 0.7228，取 0.72；
+         * 实测 9/9 命中、0/14 误触，gap +0.1161。界面可调，真机可按实测相似度校准。
          */
-        const val DEFAULT_THRESHOLD = 0.66f
+        const val DEFAULT_THRESHOLD = 0.72f
         const val HYSTERESIS = 0.08f
 
-        /** 从 assets 读取离线生成的三尺度模板（VTD1 二进制）。 */
-        fun fromAssets(context: Context, assetName: String = "visual_templates.bin"): VisualDetector? {
+        /** 从 assets 读取离线生成的三尺度模板（VTD1 二进制）；assetName 必须由 RoiSpec 指定。 */
+        fun fromAssets(context: Context, assetName: String): VisualDetector? {
             return try {
                 DataInputStream(context.assets.open(assetName).buffered()).use { input ->
                     val magic = ByteArray(4).also { input.readFully(it) }
@@ -348,8 +428,77 @@ class ZnccTemplateDetector private constructor(
                     if (list.isEmpty()) null else ZnccTemplateDetector(list)
                 }
             } catch (e: Throwable) {
+                Log.w("VisualDetector", "VTD1 模板加载失败：$assetName / ${e.javaClass.simpleName}")
                 null
             }
+        }
+    }
+}
+
+/**
+ * 方向自适应检测器（方案 B）：两套 VTD1 模板集按 screen.width > screen.height 懒加载并分别缓存。
+ *
+ * 竖屏用 A 套「短剧」+ PORTRAIT_SPEC，横屏用 B 套「剧集」+ LANDSCAPE_SPEC；
+ * ROI / 门控 / 步长 / 诊断字段由 [ZnccTemplateDetector.detect] 依据同一 [specFor] 结果计算，
+ * 因此模板集与规格永远成对切换，不会出现「A 套已加载但横屏在用 B 套」的假就绪。
+ */
+class OrientationVisualDetector(context: Context) : VisualDetector {
+    private val appContext = context.applicationContext
+    private val detectors = HashMap<String, VisualDetector?>()
+
+    @Volatile
+    private var currentSpec: RoiSpec = ZnccTemplateDetector.PORTRAIT_SPEC
+
+    @Volatile
+    private var pendingThreshold: Float = ZnccTemplateDetector.DEFAULT_THRESHOLD
+
+    private fun detectorFor(spec: RoiSpec): VisualDetector? = synchronized(detectors) {
+        detectors.getOrPut(spec.templateAsset) {
+            ZnccTemplateDetector.fromAssets(appContext, spec.templateAsset)?.also {
+                it.hitThreshold = pendingThreshold
+            }
+        }
+    }
+
+    override val isReady: Boolean
+        get() = detectorFor(currentSpec)?.isReady == true
+
+    override val templateInfo: String
+        get() = detectorFor(currentSpec)?.templateInfo ?: "模板未加载，检测未启用"
+
+    /** 阈值改动对所有已加载 / 后续懒加载的检测器同步生效。 */
+    override var hitThreshold: Float
+        get() = pendingThreshold
+        set(value) {
+            pendingThreshold = value.coerceIn(0.40f, 0.95f)
+            synchronized(detectors) {
+                detectors.values.forEach { it?.hitThreshold = pendingThreshold }
+            }
+        }
+
+    override fun detect(screen: Bitmap): DetectionResult {
+        val spec = ZnccTemplateDetector.specFor(screen)
+        currentSpec = spec
+        val det = detectorFor(spec)
+        if (det == null) {
+            val landscape = spec === ZnccTemplateDetector.LANDSCAPE_SPEC
+            return DetectionResult(
+                false, 0f, 0, 0, "模板未就绪（${spec.templateAsset} 加载失败）",
+                orientation = if (landscape) "横屏" else "竖屏",
+                roi = String.format(
+                    "y %.2f~%.2f, x %.2f~%.2f",
+                    spec.yStartRatio, spec.yEndRatio, spec.xStartRatio, spec.xEndRatio
+                ),
+                templateSet = if (landscape) "B/剧集" else "A/短剧"
+            )
+        }
+        return det.detect(screen)
+    }
+
+    override fun close() {
+        synchronized(detectors) {
+            detectors.values.forEach { it?.close() }
+            detectors.clear()
         }
     }
 }

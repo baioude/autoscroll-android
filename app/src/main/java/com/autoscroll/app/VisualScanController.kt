@@ -9,7 +9,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Display
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -29,7 +31,7 @@ class VisualScanController(
     private val prefs: Prefs,
     private val detector: VisualDetector?,
     private val mainHandler: Handler,
-    private val onHit: (Float) -> Unit,
+    private val onHit: (Float) -> Boolean,
     private val onMiss: () -> Unit,
     private val onPipelineChanged: (Boolean) -> Unit
 ) {
@@ -225,6 +227,12 @@ class VisualScanController(
         prefs.lastVisualAtMillis = System.currentTimeMillis()
         prefs.visualScanCount = prefs.visualScanCount + 1
         prefs.lastVisualScale = res.scale
+        // 方向自适应 ROI 诊断：横屏排障时能一眼看出方向 / ROI / 模板集 / 门控是否对上。
+        prefs.lastVisualOrientation = res.orientation
+        prefs.lastVisualRoi = res.roi
+        prefs.lastVisualTemplateSet = res.templateSet
+        prefs.lastVisualGatePassed = res.gatePassed
+        prefs.lastVisualGateTotal = res.gateTotal
 
         if (res.nearlyBlack) {
             blackFrameStreak++
@@ -238,13 +246,21 @@ class VisualScanController(
             return
         }
         blackFrameStreak = 0
-        prefs.lastVisualStatus = res.reason
+        // 门控全拒 / ROI 内无候选窗口时 scale=-1，旧逻辑只显示「相似度 0%」，
+        // 现在把 reason 与方向 / ROI / 模板集直接摆到 ⑥ 行，避免诊断静默。
+        val gateRejected = res.scale < 0f && res.gatePassed == 0
+        prefs.lastVisualStatus = if (gateRejected) {
+            "${res.reason}｜门控/ROI 拒绝，请检查方向与模板集：" +
+                "${res.orientation.ifEmpty { "?" }} / ${res.templateSet.ifEmpty { "?" }} / ${res.roi.ifEmpty { "?" }}"
+        } else res.reason
         postPipeline(true)
 
         // 可观测信号：画面里有黑横幅候选窗口（scale>=0 表示门控通过），分数却长期
         // 落在阈值下方 —— 真机上阈值偏高时会「永不滑动且无任何异常」。
         // 这时直接给出可执行的调阈值建议，而不是让用户以为功能坏了。
-        if (!res.hit && res.scale >= 0f && res.score >= LOW_SCORE_HINT) {
+        if (gateRejected) {
+            lowScoreStreak = 0
+        } else if (!res.hit && res.scale >= 0f && res.score >= LOW_SCORE_HINT) {
             lowScoreStreak++
             if (lowScoreStreak >= LOW_SCORE_FRAMES) {
                 val suggest = ((res.score - 0.05f) * 100).toInt().coerceIn(40, 95)
@@ -265,11 +281,21 @@ class VisualScanController(
             consecutiveHits++
             if (consecutiveHits >= CONSECUTIVE_HITS && !latched) {
                 consecutiveHits = 0
-                latched = true
-                lastSwipeElapsed = now
                 val score = res.score
-                mainHandler.post { onHit(score) }
-                prefs.lastVisualStatus = "连续 ${CONSECUTIVE_HITS} 次命中，已触发上滑（相似度 ${(score * 100).toInt()}%）"
+                // 手势派发仍在主线程完成，用 CountDownLatch 把 Boolean 结果同步回
+                // executor 线程；据实写真状态，失败时立刻复位以便下一帧重试。
+                val ok = dispatchHit(score)
+                if (ok) {
+                    latched = true
+                    lastSwipeElapsed = now
+                    prefs.lastVisualStatus = "连续 ${CONSECUTIVE_HITS} 次命中，已触发上滑（相似度 ${(score * 100).toInt()}%）"
+                } else {
+                    latched = false
+                    consecutiveHits = 0
+                    lastSwipeElapsed = 0
+                    prefs.lastVisualStatus =
+                        "连续 ${CONSECUTIVE_HITS} 次命中但手势派发失败，等待重试（相似度 ${(score * 100).toInt()}%）"
+                }
             } else {
                 prefs.lastVisualStatus = "命中 ${consecutiveHits}/2 次，等待确认（相似度 ${(res.score * 100).toInt()}%）"
             }
@@ -281,6 +307,26 @@ class VisualScanController(
             mainHandler.post { onMiss() }
         } else {
             prefs.lastVisualStatus = "未达命中阈值（相似度 ${(res.score * 100).toInt()}%）"
+        }
+    }
+
+    /** 主线程派发手势，并把 onHit 的成败同步回本 executor 线程（超时按失败处理）。 */
+    private fun dispatchHit(score: Float): Boolean {
+        val result = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                result.set(onHit(score))
+            } finally {
+                latch.countDown()
+            }
+        }
+        return try {
+            if (latch.await(HIT_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)) result.get()
+            else false
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
     }
 
@@ -312,6 +358,7 @@ class VisualScanController(
         private const val BLACK_FRAMES_TO_DEGRADE = 3
         private const val LOW_SCORE_HINT = 0.45f
         private const val LOW_SCORE_FRAMES = 2
+        private const val HIT_CALLBACK_TIMEOUT_MS = 2000L
 
         // 用字面量，避免低版本引用 API 34 才有的常量。
         private const val ERR_INTERVAL_SHORT = 3

@@ -63,8 +63,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             val pe = ProfileEngine(prefs, this)
             profileEngine = pe
             activeProfileEngine = pe
-            // 1.6.0-test：装载提示条模板并接上「截屏 → 图像识别 → 上滑」链路。
-            val detector = ZnccTemplateDetector.fromAssets(this)
+            // 1.7.0-test：按方向懒加载两套提示条模板，接上「截屏 → 图像识别 → 上滑」链路。
+            val detector: VisualDetector = OrientationVisualDetector(this)
             val controller = VisualScanController(
                 this, prefs, detector, handler,
                 onHit = { score -> pe.onVisualHit(score) },

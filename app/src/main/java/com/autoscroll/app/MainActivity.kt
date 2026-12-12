@@ -168,6 +168,9 @@ class MainActivity : Activity() {
             addPurchaseCard()          // 首屏：付费入口
             if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
             addGlobalCard()
+            // 正式版同样展示图像识别与实时诊断：切分支不应丢失 1.7.0-test 能力。
+            addVisualDetectCard()
+            addLiveDiagnosticCard()
             if (licenseManager.isLicensed) {
                 addKeywordCard()
                 addTargetsCard()
@@ -1645,14 +1648,12 @@ class MainActivity : Activity() {
         }
         card.addView(scrollReasonText, matchWrap())
 
-        if (ServerConfig.FREE_TEST_BUILD) {
-            diagModeText = TextView(this).apply { textSize = 12f }
-            card.addView(diagModeText, matchWrap())
-            diagEventText = TextView(this).apply { textSize = 12f }
-            card.addView(diagEventText, matchWrap())
-            diagSampleText = TextView(this).apply { textSize = 12f }
-            card.addView(diagSampleText, matchWrap())
-        }
+        diagModeText = TextView(this).apply { textSize = 12f }
+        card.addView(diagModeText, matchWrap())
+        diagEventText = TextView(this).apply { textSize = 12f }
+        card.addView(diagEventText, matchWrap())
+        diagSampleText = TextView(this).apply { textSize = 12f }
+        card.addView(diagSampleText, matchWrap())
 
         card.addView(TextView(this).apply {
             text = "停在目标 App 界面时，可对照下方诊断判断为何没滑动；「当前生效」在上方四个卡片里显示。"
@@ -1663,7 +1664,7 @@ class MainActivity : Activity() {
             text = if (ServerConfig.FREE_TEST_BUILD) {
                 "版本 1.7.0-test（免费功能测试版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底）"
             } else {
-                "版本 1.5.2（付费版 · 服务地址内置）"
+                "版本 1.7.0-test（付费版 · 服务地址内置 · 截屏图像识别 · 实时诊断）"
             }
             textSize = 11f
         }, matchWrap())
@@ -1685,32 +1686,31 @@ class MainActivity : Activity() {
                     "无障碍服务状态：${if (isAccessibilityEnabled()) "已开启" else "未开启"}"
                 phaseText?.text = "当前识别状态：${prefs.dramaPhaseLabel}"
                 scrollReasonText?.text = "最近一次滑动：${prefs.lastScrollReason}"
-                if (ServerConfig.FREE_TEST_BUILD) {
-                    val ago = if (prefs.lastEventAtMillis == 0L) "尚无"
-                    else "${(System.currentTimeMillis() - prefs.lastEventAtMillis) / 1000L} 秒前"
-                    diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
-                    diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 应用窗口 ${prefs.lastEventWindowCount} 个 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
-                    diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字）" }}"
-                    val connected = isAccessibilityEnabled()
-                    val fg = prefs.foregroundPackage.ifEmpty { "-" }
-                    livePackageText?.text = "① 前台：$fg ｜ 无障碍：${if (connected) "已连接" else "未连接（去开服务）"}"
-                    liveLowerText?.text = "② 读到文字 ${prefs.lastEventTextCount} 条 ｜ 下半区 ${prefs.lastLowerTextCount} 条 ｜ 窗口 ${prefs.lastEventWindowCount} 个"
-                    liveJudgeText?.text = "③ 本次判定：${prefs.lastJudgeText}"
-                    liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ 手势派发：${if (prefs.lastGestureOk) "成功" else "未成功"}"
-                    liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
-                    val vAgo = if (prefs.lastVisualAtMillis == 0L) "尚未"
-                    else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"
-                    val vScale = prefs.lastVisualScale
-                    val scaleText = if (vScale < 0f) "-" else String.format("%.2f", vScale)
-                    liveVisualText?.text = "⑥ 图像识别：$vAgo ｜ 相似度 " +
-                        "${prefs.lastVisualScorePermille / 10f}%（阈值 ${prefs.visualThresholdPermille / 10f}%）｜ " +
-                        "${if (prefs.lastVisualHit) "命中 ✓" else "未命中"} ｜ " +
-                        "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus} ｜ " +
-                        "方向 ${prefs.lastVisualOrientation.ifEmpty { "-" }} ｜ " +
-                        "ROI ${prefs.lastVisualRoi.ifEmpty { "-" }} ｜ " +
-                        "模板集 ${prefs.lastVisualTemplateSet.ifEmpty { "-" }} ｜ " +
-                        "门控 ${prefs.lastVisualGatePassed}/${prefs.lastVisualGateTotal}"
-                }
+                // ①–⑥ 行诊断两个分支共用：正式版也要能看到第 ⑥ 行图像识别排障信息。
+                val ago = if (prefs.lastEventAtMillis == 0L) "尚无"
+                else "${(System.currentTimeMillis() - prefs.lastEventAtMillis) / 1000L} 秒前"
+                diagModeText?.text = "当前模式：${prefs.currentMode} ｜ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 前台：${prefs.foregroundPackage.ifEmpty { "-" }}"
+                diagEventText?.text = "最近无障碍事件：$ago ｜ 抓到文本 ${prefs.lastEventTextCount} 条 ｜ 应用窗口 ${prefs.lastEventWindowCount} 个 ｜ 来自 ${prefs.lastEventPackage.ifEmpty { "-" }}"
+                diagSampleText?.text = "文本样本：${prefs.lastEventSample.ifEmpty { "（空：目标 App 未暴露文字）" }}"
+                val connected = isAccessibilityEnabled()
+                val fg = prefs.foregroundPackage.ifEmpty { "-" }
+                livePackageText?.text = "① 前台：$fg ｜ 无障碍：${if (connected) "已连接" else "未连接（去开服务）"}"
+                liveLowerText?.text = "② 读到文字 ${prefs.lastEventTextCount} 条 ｜ 下半区 ${prefs.lastLowerTextCount} 条 ｜ 窗口 ${prefs.lastEventWindowCount} 个"
+                liveJudgeText?.text = "③ 本次判定：${prefs.lastJudgeText}"
+                liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ 手势派发：${if (prefs.lastGestureOk) "成功" else "未成功"}"
+                liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
+                val vAgo = if (prefs.lastVisualAtMillis == 0L) "尚未"
+                else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"
+                val vScale = prefs.lastVisualScale
+                val scaleText = if (vScale < 0f) "-" else String.format("%.2f", vScale)
+                liveVisualText?.text = "⑥ 图像识别：$vAgo ｜ 相似度 " +
+                    "${prefs.lastVisualScorePermille / 10f}%（阈值 ${prefs.visualThresholdPermille / 10f}%）｜ " +
+                    "${if (prefs.lastVisualHit) "命中 ✓" else "未命中"} ｜ " +
+                    "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus} ｜ " +
+                    "方向 ${prefs.lastVisualOrientation.ifEmpty { "-" }} ｜ " +
+                    "ROI ${prefs.lastVisualRoi.ifEmpty { "-" }} ｜ " +
+                    "模板集 ${prefs.lastVisualTemplateSet.ifEmpty { "-" }} ｜ " +
+                    "门控 ${prefs.lastVisualGatePassed}/${prefs.lastVisualGateTotal}"
                 handler.postDelayed(this, REFRESH_INTERVAL_MS)
             }
         }

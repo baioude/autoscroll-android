@@ -59,21 +59,29 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             profileEngine?.stopActionLoop()
         }
 
-        if (ServerConfig.FREE_TEST_BUILD) {
-            val pe = ProfileEngine(prefs, this)
-            profileEngine = pe
-            activeProfileEngine = pe
-            // 1.7.0-test：按方向懒加载两套提示条模板，接上「截屏 → 图像识别 → 上滑」链路。
-            val detector: VisualDetector = OrientationVisualDetector(this)
-            val controller = VisualScanController(
-                this, prefs, detector, handler,
-                onHit = { score -> pe.onVisualHit(score) },
-                onMiss = { pe.onVisualMiss() },
-                onPipelineChanged = { ok -> pe.setVisualPipelineAvailable(ok) }
-            )
-            visualScanController = controller
-            activeVisualScanController = controller
-        }
+        // 1.7.0-test 的「截屏 → 图像识别 → 上滑」链路两个分支共用，不再按
+        // FREE_TEST_BUILD 装载：否则切到正式付费版会整套丢失图像检测能力。
+        val pe = ProfileEngine(prefs, this)
+        profileEngine = pe
+        activeProfileEngine = pe
+        // 按方向懒加载两套提示条模板。
+        val detector: VisualDetector = OrientationVisualDetector(this)
+        val controller = VisualScanController(
+            this, prefs, detector, handler,
+            onHit = { score ->
+                // 正式版授权门禁：未授权只保留截屏识别与诊断，绝不派发手势。
+                // 只靠 start()/stop() 拦不住：界面「立即识别一次」走 requestOnce()，
+                // 它绕过 running 直接取帧；onHit 是全部命中路径的唯一汇合点，
+                // 在这里返回 false 才能覆盖自动循环与手动自检两条路径，且
+                // VisualScanController 仍按失败复位，不改变手势失败重试语义。
+                if (!ServerConfig.FREE_TEST_BUILD && !licenseManager.isLicensed) false
+                else pe.onVisualHit(score)
+            },
+            onMiss = { pe.onVisualMiss() },
+            onPipelineChanged = { ok -> pe.setVisualPipelineAvailable(ok) }
+        )
+        visualScanController = controller
+        activeVisualScanController = controller
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -101,19 +109,25 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         }
     }
 
+    /** 正式版只有已授权才启动识别循环；免费测试版 isLicensed 恒为 true。 */
+    private fun startVisualScanIfAllowed() {
+        if (ServerConfig.FREE_TEST_BUILD || licenseManager.isLicensed) {
+            visualScanController?.start()
+        } else {
+            visualScanController?.stop()
+        }
+    }
+
     private fun onScreenState(on: Boolean) {
         visualScanController?.setScreenOn(on)
-        if (ServerConfig.FREE_TEST_BUILD) {
-            if (on) {
-                profileEngine?.startActionLoop()
-                visualScanController?.start()
-            } else {
-                profileEngine?.stopActionLoop()
-                visualScanController?.stop()
-            }
+        if (on) {
+            if (ServerConfig.FREE_TEST_BUILD) profileEngine?.startActionLoop()
+            startVisualScanIfAllowed()
         } else {
-            engine.onScreenStateChanged(on)
+            profileEngine?.stopActionLoop()
+            visualScanController?.stop()
         }
+        if (!ServerConfig.FREE_TEST_BUILD) engine.onScreenStateChanged(on)
     }
 
     override fun onServiceConnected() {
@@ -132,12 +146,11 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         if (ServerConfig.FREE_TEST_BUILD) {
             profileEngine?.startActionLoop()
             if (prefs.timedFallbackEnabled) profileEngine?.startFallback()
-            // 截屏能力只在服务真正连接后可用，故在此启动识别循环。
-            visualScanController?.start()
-        } else if (licenseManager.isLicensed) {
-            engine.start()
-        } else {
-            engine.stop()
+        }
+        // 截屏能力只在服务真正连接后可用，故在此启动识别循环（正式版按授权门禁）。
+        startVisualScanIfAllowed()
+        if (!ServerConfig.FREE_TEST_BUILD) {
+            if (licenseManager.isLicensed) engine.start() else engine.stop()
         }
     }
 
@@ -158,17 +171,16 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             prefs.foregroundPackage = observed
             if (!ServerConfig.FREE_TEST_BUILD) engine.onForegroundChanged(observed)
         }
-        if (ServerConfig.FREE_TEST_BUILD) {
-            // 免费版：只更新诊断字段 + 交给四个固定 App 的专属引擎。
-            prefs.lastEventAtMillis = System.currentTimeMillis()
-            prefs.lastEventPackage = observed
-            prefs.lastEventTextCount = snapshot.texts.size
-            prefs.lastEventSample = snapshot.texts.joinToString(" | ").take(80)
-            prefs.lastEventWindowCount = snapshot.roots.size
-            prefs.lastLowerTextCount = snapshot.lowerTexts.size
-            prefs.lastLowerSample = snapshot.lowerTexts.joinToString(" | ").take(120)
-            profileEngine?.onWindowSnapshot(observed, snapshot.lowerTexts, snapshot.roots)
-        } else {
+        // 两个分支共用诊断字段 + 窗口快照分发，实时识别卡的 ①–⑤ 行才能一直有数据。
+        prefs.lastEventAtMillis = System.currentTimeMillis()
+        prefs.lastEventPackage = observed
+        prefs.lastEventTextCount = snapshot.texts.size
+        prefs.lastEventSample = snapshot.texts.joinToString(" | ").take(80)
+        prefs.lastEventWindowCount = snapshot.roots.size
+        prefs.lastLowerTextCount = snapshot.lowerTexts.size
+        prefs.lastLowerSample = snapshot.lowerTexts.joinToString(" | ").take(120)
+        profileEngine?.onWindowSnapshot(observed, snapshot.lowerTexts, snapshot.roots)
+        if (!ServerConfig.FREE_TEST_BUILD) {
             engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
         }
     }
@@ -460,6 +472,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 else activeProfileEngine?.stopActionLoop()
             } else {
                 activeEngine?.onLicenseChanged(licensed)
+                // 授权失效立刻停识别循环，授权恢复立即重启（onHit 内还有第二道门禁）。
+                if (licensed) activeVisualScanController?.start()
+                else activeVisualScanController?.stop()
             }
         }
     }

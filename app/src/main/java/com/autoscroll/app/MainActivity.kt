@@ -168,14 +168,15 @@ class MainActivity : Activity() {
             addPurchaseCard()          // 首屏：付费入口
             if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
             addGlobalCard()
-            // 正式版同样展示图像识别与实时诊断：切分支不应丢失 1.7.0-test 能力。
-            addVisualDetectCard()
+            // 实时诊断卡常驻（含第 ⑥ 行）；图像识别卡只在已授权时展示，
+            // 避免卡片文案「命中就自动向上滑动」与未授权不滑的门禁矛盾。
             addLiveDiagnosticCard()
             if (licenseManager.isLicensed) {
                 addKeywordCard()
                 addTargetsCard()
                 addCustomPackageCard()
                 addPermissionCard()
+                addVisualDetectCard()
             }
         }
         addFooterCard()

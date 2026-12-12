@@ -33,7 +33,9 @@ class VisualScanController(
     private val mainHandler: Handler,
     private val onHit: (Float) -> Boolean,
     private val onMiss: () -> Unit,
-    private val onPipelineChanged: (Boolean) -> Unit
+    private val onPipelineChanged: (Boolean) -> Unit,
+    /** 每帧复核的上游准入（授权态等）；默认放行以兼容其它调用点。 */
+    private val scanAllowed: () -> Boolean = { true }
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private val capturing = AtomicBoolean(false)
@@ -114,6 +116,9 @@ class VisualScanController(
     }
 
     private fun shouldScan(): Boolean {
+        // 授权到期是时间推导出来的（不抛事件），每帧复核一次，避免循环空转截屏。
+        // 不改变下面 screenOn / masterEnabled / 冷却等既有条件。
+        if (!scanAllowed()) return false
         if (!isSupported || !enabled || !screenOn) return false
         if (!prefs.visualDetectEnabled || !prefs.masterEnabled || prefs.paused) return false
         val dramaOn = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||
@@ -354,7 +359,8 @@ class VisualScanController(
         const val ONCE_DELAY_MS = 3000L
 
         private const val CONSECUTIVE_HITS = 2
-        private const val SWIPE_COOLDOWN_MS = 7000L
+        /** 上滑冷却的唯一真值来源；服务侧 trySwipe 的跨引擎仲裁与它对齐。 */
+        const val SWIPE_COOLDOWN_MS = 7000L
         private const val BLACK_FRAMES_TO_DEGRADE = 3
         private const val LOW_SCORE_HINT = 0.45f
         private const val LOW_SCORE_FRAMES = 2

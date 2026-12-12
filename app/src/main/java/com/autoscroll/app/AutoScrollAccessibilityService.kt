@@ -12,6 +12,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -22,6 +24,10 @@ import android.view.accessibility.AccessibilityWindowInfo
  * 免费功能测试版走 [ProfileEngine]：只认四个固定 App 的专属行为，
  * 完全停用旧的 [ScrollEngine]（关键词 / 三态 / 定时兜底），避免两套逻辑
  * 同时判定造成重复上滑或在正片播放中打断。
+ *
+ * 正式付费版会同时存在三套滑动源（ScrollEngine / ProfileEngine 文字回退 /
+ * 图像链路），因此所有上滑统一经过 [trySwipe] 做 7 秒跨引擎仲裁，
+ * 沿用「避免重复上滑或打断正片」的同一约束。
  *
  * 文本采集刻意遍历所有应用窗口并排除本 App 自身窗口：本 App 有常驻悬浮按钮，
  * 它是最上层可交互窗口，若直接用 rootInActiveWindow，拿到的会是本 App 的窗口树，
@@ -36,6 +42,15 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     private var visualScanController: VisualScanController? = null
     private val handler = Handler(Looper.getMainLooper())
     private var screenReceiver: BroadcastReceiver? = null
+
+    /**
+     * 正式版跨引擎上滑仲裁：ScrollEngine / ProfileEngine（文字回退）/ VisualScanController
+     * 三套来源共用同一条单调时钟时间线，避免各自 1.5s/7s 冷却互不可见造成重复上滑。
+     * 只在 !FREE_TEST_BUILD 生效，且只作用于「上滑」，tap / swipeAt 不经过这里。
+     */
+    @Volatile
+    private var lastUpSwipeAtMs = -VisualScanController.SWIPE_COOLDOWN_MS
+    private val upSwipeArbiter = Any()
 
     /** 一次事件采集到的窗口快照：已排除本 App 自身窗口。 */
     private data class WindowSnapshot(
@@ -78,7 +93,10 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 else pe.onVisualHit(score)
             },
             onMiss = { pe.onVisualMiss() },
-            onPipelineChanged = { ok -> pe.setVisualPipelineAvailable(ok) }
+            onPipelineChanged = { ok -> pe.setVisualPipelineAvailable(ok) },
+            // isLicensed 是按服务端时间推导的 getter，会在无事件的情况下自行翻 false；
+            // 每帧复核一次，消除「授权已失效但循环仍在截屏空转」的窗口。
+            scanAllowed = { ServerConfig.FREE_TEST_BUILD || licenseManager.isLicensed }
         )
         visualScanController = controller
         activeVisualScanController = controller
@@ -98,7 +116,8 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         registerReceiver(screenReceiver, filter)
 
         ForegroundController.ensureStarted(this)
-        testSwipeAction = { dispatchSwipeGesture() }
+        // 自检手势是不经仲裁的直接上滑入口，只给免费测试版；正式版保持 null。
+        if (ServerConfig.FREE_TEST_BUILD) testSwipeAction = { dispatchSwipeGesture() }
         if (ServerConfig.FREE_TEST_BUILD) {
             // 已配置过汽水音乐动作序列时，服务一起来就恢复循环（重复调用无副作用）。
             profileEngine?.startActionLoop()
@@ -314,17 +333,30 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     private fun gestureAllowed(): Boolean =
         licenseManager.isLicensed && prefs.masterEnabled && !prefs.paused
 
-    override fun swipeUpCenter(): Boolean {
+    /**
+     * 所有业务「上滑」的唯一出口（GestureSink.swipeUpCenter 与 ScrollEngine 的
+     * ::performSwipe）。正式版用 synchronized + 单调时钟做跨引擎仲裁，与
+     * VisualScanController.SWIPE_COOLDOWN_MS 对齐；被拒返回 false，让上游按既有
+     * 失败复位语义重试。免费测试版直接放行，行为完全不变。
+     */
+    private fun trySwipe(source: String): Boolean {
         if (!gestureAllowed()) return false
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.toFloat()
-        val height = metrics.heightPixels.toFloat()
-        val path = Path().apply {
-            moveTo(width / 2f, height * 0.75f)
-            lineTo(width / 2f, height * 0.25f)
+        if (ServerConfig.FREE_TEST_BUILD) return dispatchSwipeGesture()
+        return synchronized(upSwipeArbiter) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastUpSwipeAtMs < VisualScanController.SWIPE_COOLDOWN_MS) {
+                Log.d("AutoScrollArbiter", "$source 上滑被仲裁拒绝（7 秒冷却内）")
+                false
+            } else {
+                // 只有真正派发成功才占用时间线；失败时不占用，允许下一帧重试。
+                val ok = dispatchSwipeGesture()
+                if (ok) lastUpSwipeAtMs = now
+                ok
+            }
         }
-        return dispatchPath(path, GESTURE_DURATION_MS)
     }
+
+    override fun swipeUpCenter(): Boolean = trySwipe("ProfileEngine/图像链路")
 
     override fun tap(x: Float, y: Float): Boolean {
         if (!gestureAllowed()) return false
@@ -365,16 +397,13 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         return ok
     }
 
-    /**
-     * 构造一条从屏幕 75% 高度滑到 25% 高度的轨迹，持续 300 毫秒。
-     * 仅供旧的 ScrollEngine 与「立即滑动一次」自检共用。
-     */
-    private fun performSwipe(): Boolean {
-        if (!gestureAllowed()) return false
-        return dispatchSwipeGesture()
-    }
+    /** ScrollEngine 的 swipeAction 实现：统一走 [trySwipe] 仲裁。 */
+    private fun performSwipe(): Boolean = trySwipe("ScrollEngine")
 
-    /** 只负责构造并派发上滑手势，不含业务门禁，供「立即滑动一次」自检使用。 */
+    /**
+     * 只负责构造并派发上滑手势，不含业务门禁与仲裁。
+     * 仅供正式版关闭的免费测试版「立即滑动一次」自检与 trySwipe 内部使用。
+     */
     private fun dispatchSwipeGesture(): Boolean {
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.toFloat()
@@ -463,7 +492,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         @Volatile
         var testSwipeAction: (() -> Boolean)? = null
 
-        fun requestTestSwipe(): Boolean = testSwipeAction?.invoke() ?: false
+        /** 正式版不暴露任何无门禁手势入口。 */
+        fun requestTestSwipe(): Boolean =
+            if (ServerConfig.FREE_TEST_BUILD) (testSwipeAction?.invoke() ?: false) else false
 
         /** 授权状态变化时由 MainActivity 调用；服务未启动时静默忽略。 */
         fun onLicenseChanged(licensed: Boolean) {

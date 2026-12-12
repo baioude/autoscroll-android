@@ -167,8 +167,7 @@ class ScrollEngine(
         }
         if (endSignalLatched || !canScroll()) return
         if (System.currentTimeMillis() - lastAutoScrollAt < MIN_SMART_DWELL_MS) return
-        doScroll("智能识别：播放结束关键词")
-        endSignalLatched = true
+        if (doScroll("智能识别：播放结束关键词")) endSignalLatched = true
     }
 
     /** 定时模式：只刷新广告态，由 ticker 决定是否到点滑动。 */
@@ -259,7 +258,7 @@ class ScrollEngine(
         if (!readyLatched) {
             if (!canScroll()) return
             if (now - lastAutoScrollAt < MIN_DRAMA_DWELL_MS) return
-            doScroll(reason)
+            if (!doScroll(reason)) return
             readyLatched = true
             readyRetryCount = 0
             lastReadyScrollAt = now
@@ -269,9 +268,10 @@ class ScrollEngine(
         if (readyRetryCount < MAX_READY_RETRIES &&
             now - lastReadyScrollAt >= READY_RETRY_MS && canScroll()
         ) {
-            doScroll("$reason（手势复查重试）")
-            readyRetryCount++
-            lastReadyScrollAt = now
+            if (doScroll("$reason（手势复查重试）")) {
+                readyRetryCount++
+                lastReadyScrollAt = now
+            }
         }
     }
 
@@ -316,8 +316,9 @@ class ScrollEngine(
                 if (dramaPhase == PHASE_AD_WAITING && adWaitStartedAt > 0L &&
                     now - adWaitStartedAt >= timeout
                 ) {
-                    doScroll("广告等待超时兜底（${timeout / 1000L} 秒未出现可上滑提示）")
-                    adWaitStartedAt = 0L
+                    if (doScroll("广告等待超时兜底（${timeout / 1000L} 秒未出现可上滑提示）")) {
+                        adWaitStartedAt = 0L
+                    }
                 }
                 // 正片播放期间（PHASE_PLAYING）不做任何定时兜底滑动。
                 // 曾有按固定间隔定时滑动的兜底逻辑，会在视频 / 正片没播完时强行划走、
@@ -326,14 +327,19 @@ class ScrollEngine(
         }
     }
 
-    /** 执行一次滑动并刷新冷却与计时基准；派发前最后复核授权与开关。 */
-    private fun doScroll(reason: String) {
-        if (!licenseProvider() || !prefs.masterEnabled || prefs.paused || !screenOn) return
+    /**
+     * 执行一次滑动并刷新冷却与计时基准；派发前最后复核授权与开关。
+     * 消费 swipeAction() 的 Boolean：正式版跨引擎仲裁拒绝 / 手势派发失败时
+     * 不写 lastScrollReason、不刷新冷却与计时基准，由调用方保持未闩锁状态并重试。
+     */
+    private fun doScroll(reason: String): Boolean {
+        if (!licenseProvider() || !prefs.masterEnabled || prefs.paused || !screenOn) return false
+        if (!swipeAction()) return false
         lastScrollAt = System.currentTimeMillis()
         lastAutoScrollAt = lastScrollAt
         adWaitStartedAt = 0L
         prefs.lastScrollReason = reason
-        swipeAction()
+        return true
     }
 
     /** 冷却时间内忽略一切新的滑动请求。 */

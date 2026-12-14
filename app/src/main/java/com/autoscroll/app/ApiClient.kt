@@ -43,10 +43,15 @@ data class LicenseResult(
     val license: ServerLicense
 )
 
-/** 下单接口返回。 */
+/** 下单接口返回。
+ *
+ * 支付宝渠道走 alipay.trade.app.pay，返回 orderString（SDK PayTask.payV2 入参），
+ * 不再产生二维码数据源，此时 payUrl / qrCode 为空串；微信渠道仍返回 code_url。
+ */
 data class OrderResult(
     val orderNo: String,
     val amountFen: Int,
+    val orderString: String,
     val payUrl: String,
     val qrCode: String,
     val expireAt: Long
@@ -85,14 +90,14 @@ interface ApiCallback<T> {
  *
  * 全部请求使用 HttpURLConnection + org.json，不引入第三方依赖；同步方法供子线程调用，
  * 异步方法自动切到子线程执行网络请求并把结果切回主线程。
- * BASE 地址编译时内置于 ServerConfig.API_BASE_URL，留空表示服务未开通；界面无输入入口。
+ * BASE 地址编译时内置于 ServerConfig.API_BASE_URL；界面无输入入口。
  */
 object ApiClient {
 
     /** 客户端尚未初始化。 */
     const val CODE_NOT_INITIALIZED = -4
 
-    /** 本地配置错误（服务未开通或内置地址格式错误）。 */
+    /** 本地配置错误（内置地址为空或格式错误）。 */
     const val CODE_BAD_CONFIG = -1
 
     /** 服务器返回内容不是预期 JSON。 */
@@ -110,7 +115,7 @@ object ApiClient {
     const val CODE_NOT_PAID = 1006
     const val CODE_SERVER = 2001
 
-    private const val APP_VERSION = "1.7.0-test"
+    private const val APP_VERSION = "1.8.0-code"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
 
@@ -185,7 +190,7 @@ object ApiClient {
         async({ redeem(deviceId, code) }, callback)
     }
 
-    /** 创建支付订单。channel 取 wechat 或 alipay。 */
+    /** 创建支付订单。channel 取 wechat 或 alipay；支付宝返回 order_string。 */
     fun createOrder(deviceId: String, plan: String, channel: String): OrderResult {
         val body = JSONObject()
             .put("device_id", deviceId)
@@ -195,10 +200,24 @@ object ApiClient {
         return OrderResult(
             orderNo = json.optString("order_no", ""),
             amountFen = json.optInt("amount_fen", 0),
+            orderString = json.optString("order_string", ""),
             payUrl = json.optString("pay_url", ""),
             qrCode = json.optString("qr_code", ""),
             expireAt = json.optLong("expire_at", 0L)
         )
+    }
+
+    /**
+     * 取支付宝 APP 支付 order_string（alipay.trade.app.pay 已签名订单参数串）。
+     *
+     * 复用同一次下单结果，不会重复创建订单；空串按服务端数据异常处理，避免把空串
+     * 交给 PayTask 后静默失败。客户端只负责唤起，支付结果以服务端异步通知为准。
+     */
+    fun appPayOrderString(result: OrderResult): String {
+        if (result.orderString.isEmpty()) {
+            throw ApiException(CODE_BAD_RESPONSE, "服务器未返回支付宝支付参数，请稍后重试")
+        }
+        return result.orderString
     }
 
     fun createOrderAsync(

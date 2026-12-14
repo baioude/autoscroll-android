@@ -9,6 +9,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Android 13 及以上发送通知需要运行时权限 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 仅 API<=28 保存二维码到相册需要；API>=29 使用分区存储 MediaStore，无需权限 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- targetSdk 33 包可见性：唤起支付宝 App 前需显式声明目标包名。
+         支付宝官方 aar 的 AndroidManifest 也带同样声明，合并后不冲突。 -->
+    <queries>
+        <package android:name="com.eg.android.AlipayGphone" />
+    </queries>
 
     <application
         android:allowBackup="true"

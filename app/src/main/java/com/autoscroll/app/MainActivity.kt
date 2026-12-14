@@ -5,14 +5,18 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.media.MediaScannerConnection
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -30,6 +34,8 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.alipay.sdk.app.PayTask
+import java.io.File
 
 /**
  * 主界面。
@@ -64,6 +70,9 @@ class MainActivity : Activity() {
     private var verifyRunnable: Runnable? = null
     private var orderPollRunnable: Runnable? = null
     private var qrDialog: Dialog? = null
+    /** API<=28 申请存储权限期间暂存的待保存二维码。 */
+    private var pendingSaveBitmap: Bitmap? = null
+    private var pendingSaveOrderNo: String = ""
 
     private var deviceId: String = ""
     private var lastConnection: String = "未连接"
@@ -129,6 +138,8 @@ class MainActivity : Activity() {
         verifyRunnable?.let { handler.removeCallbacks(it) }
         orderPollRunnable?.let { handler.removeCallbacks(it) }
         dismissQrDialog()
+        pendingSaveBitmap = null
+        pendingSaveOrderNo = ""
         super.onDestroy()
     }
 
@@ -165,9 +176,18 @@ class MainActivity : Activity() {
             addTimedFallbackCard()
             addAdvancedSettingsCard()
         } else {
-            addPurchaseCard()          // 首屏：付费入口
+            // 激活码授权版：不挂载 addPurchaseCard()，本版不提供应用内付费入口。
+            // 付费卡与支付宝/微信支付代码完整保留，供以后启用，只是不在首屏展示。
             if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
+            // 总开关带授权门禁，替代免费测试版的 addSimpleGlobalCard()，不绕过授权。
             addGlobalCard()
+            // 以下功能卡与授权方式无关，与免费测试版首屏保持一致，切版不丢功能：
+            // 四个固定 App、汽水音乐动作序列、定时兜底、高级设置、权限与常驻控制。
+            addProfileCards()
+            addQishuiCard()
+            addTimedFallbackCard()
+            addAdvancedSettingsCard()
+            addPermissionCard()
             // 实时诊断卡常驻（含第 ⑥ 行）；图像识别卡只在已授权时展示，
             // 避免卡片文案「命中就自动向上滑动」与未授权不滑的门禁矛盾。
             addLiveDiagnosticCard()
@@ -175,7 +195,6 @@ class MainActivity : Activity() {
                 addKeywordCard()
                 addTargetsCard()
                 addCustomPackageCard()
-                addPermissionCard()
                 addVisualDetectCard()
             }
         }
@@ -196,7 +215,7 @@ class MainActivity : Activity() {
             text = if (ServerConfig.FREE_TEST_BUILD) {
                 "短视频 / 短剧 播完自动切换 · 免费测试版"
             } else {
-                "短视频 / 短剧 播完自动切换（付费解锁版）"
+                "短视频 / 短剧 播完自动切换 · 激活码版（本版不提供应用内购买，请使用激活码）"
             }
             textSize = 12f
             gravity = Gravity.CENTER
@@ -730,12 +749,12 @@ class MainActivity : Activity() {
         card.addView(sectionLabel("激活授权"))
 
         card.addView(TextView(this).apply {
-            text = "收费档位：周卡 0.5 元（7 天） / 月卡 1.5 元（30 天） / 年卡 10 元（365 天）"
+            text = "激活码档位：周卡（7 天） / 月卡（30 天） / 年卡（365 天）"
             textSize = 14f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "请输入服务端激活码，或在上方购买套餐。旧版离线码不再由本机放行，需由服务端导入后兑换。"
+            text = "请输入服务商发放的激活码兑换授权。本版不提供应用内购买；旧版离线码不再由本机放行，需由服务端导入后兑换。"
             textSize = 12f
         }, matchWrap())
 
@@ -789,7 +808,7 @@ class MainActivity : Activity() {
             lastKnownLicensed = false
             AutoScrollAccessibilityService.stopCallback?.invoke()
             AutoScrollAccessibilityService.onLicenseChanged(false)
-            Toast.makeText(this, "本机授权已清除，可重新兑换或购买", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "本机授权已清除，可重新兑换激活码", Toast.LENGTH_SHORT).show()
             render()
             syncLicense()
         }
@@ -889,7 +908,7 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 创建订单、下载并显示二维码，同时开始轮询。 */
+    /** 创建订单；支付宝走 APP 支付唤起，微信仍走原有二维码流程。 */
     private fun startPayment(
         plan: String,
         channelGroup: RadioGroup,
@@ -912,40 +931,13 @@ class MainActivity : Activity() {
                 prefs.pendingOrderNo = result.orderNo
                 prefs.pendingOrderExpireAt = result.expireAt
                 lastOrderError = ""
-                setPaymentStatus("订单 ${result.orderNo} 已创建，请用微信或支付宝扫一扫付款")
-                startOrderPolling(true)
-                ApiClient.fetchQrCodeAsync(deviceId, result.orderNo, object : ApiCallback<Bitmap> {
-                    override fun onSuccess(bitmap: Bitmap) {
-                        if (!isFinishing) {
-                            showQrCodeDialog(channel, result.orderNo, bitmap, result.payUrl, result.qrCode)
-                        }
-                    }
-
-                    override fun onError(code: Int, message: String) {
-                        val text = when (code) {
-                            ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
-                            ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
-                            ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
-                            else -> message
-                        }
-                        Toast.makeText(
-                            this@MainActivity,
-                            "二维码获取失败：$text，可使用浏览器打开支付链接",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        val orderUnavailable = code == ApiClient.CODE_ORDER_MISSING ||
-                            code == ApiClient.CODE_NOT_PAID
-                        if (orderUnavailable) handleOrderUnavailable(code)
-                        if (!isFinishing && !orderUnavailable) {
-                            showQrCodeDialog(
-                                channel, result.orderNo, null, result.payUrl, result.qrCode, text
-                            )
-                        }
-                        if (code == ApiClient.CODE_TOKEN_INVALID) {
-                            licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
-                        }
-                    }
-                })
+                if (channel == "alipay") {
+                    startAlipayAppPay(result)
+                } else {
+                    setPaymentStatus("订单 ${result.orderNo} 已创建，请用微信扫一扫付款")
+                    startOrderPolling(true)
+                    fetchAndShowQrCode(channel, result)
+                }
             }
 
             override fun onError(code: Int, message: String) {
@@ -957,6 +949,98 @@ class MainActivity : Activity() {
                 }
                 Toast.makeText(this@MainActivity, "创建订单失败：$text", Toast.LENGTH_LONG).show()
                 setPaymentStatus("创建订单失败：$text")
+            }
+        })
+    }
+
+    /**
+     * 支付宝 APP 支付：官方口径为「商家在移动端 App 中集成支付宝 SDK，调起支付宝完成付款」。
+     * 服务端 alipay.trade.app.pay 生成 order_string，客户端用官方 SDK 的
+     * PayTask.payV2(orderString, true) 在**非 UI 线程**唤起，结果经 Handler 回主线程。
+     *
+     * 二维码弹窗与「保存二维码到相册」代码完整保留，但 APP 支付不再产生 qr_code，
+     * 当前没有二维码降级的数据来源，因此本路径不调用 fetchQrCodeAsync，也不把
+     * order_string 伪装成二维码 / 支付链接兜底。
+     *
+     * 客户端 resultStatus 只作提示，是否发货一律以服务端 /api/pay/alipay/notify
+     * 异步通知与 /order/status 查单为准。
+     */
+    private fun startAlipayAppPay(result: OrderResult) {
+        val orderString = try {
+            ApiClient.appPayOrderString(result)
+        } catch (e: ApiException) {
+            val text = e.message ?: "服务器未返回支付宝支付参数"
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            setPaymentStatus("唤起支付宝失败：$text")
+            return
+        }
+        setPaymentStatus("订单 ${result.orderNo} 已创建，正在唤起支付宝")
+        startOrderPolling(true)
+        Thread {
+            try {
+                val payResult = PayTask(this@MainActivity).payV2(orderString, true)
+                handler.post { handleAlipayPayResult(payResult) }
+            } catch (e: Exception) {
+                val text = "唤起支付宝失败：${e.message ?: "未知错误"}"
+                handler.post {
+                    if (isFinishing) return@post
+                    Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
+                    setPaymentStatus(text)
+                }
+            }
+        }.start()
+    }
+
+    /** 在主线程处理 payV2 结果；任何非成功分支都给出明确 Toast，不静默吞掉。 */
+    private fun handleAlipayPayResult(payResult: Map<String, String>) {
+        if (isFinishing) return
+        val status = payResult["resultStatus"].orEmpty()
+        val memo = payResult["memo"].orEmpty()
+        val text = when (status) {
+            "9000" -> "支付流程已结束，到账以服务端确认为准"
+            "8000" -> "支付结果正在处理中，请稍后查询订单状态"
+            "6001" -> "已取消支付宝支付"
+            "6002" -> "支付宝支付网络连接出错，请检查网络后重试"
+            "4000" -> "支付宝支付失败${if (memo.isEmpty()) "" else "：$memo"}"
+            else -> "支付宝支付未完成（resultStatus=$status）${if (memo.isEmpty()) "" else "：$memo"}"
+        }
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        setPaymentStatus(text)
+        if (status == "9000" || status == "8000") queryOrderStatus()
+    }
+
+    /** 微信渠道：下载并显示二维码，同时保留二维码弹窗/保存到相册的完整链路。 */
+    private fun fetchAndShowQrCode(channel: String, result: OrderResult) {
+        ApiClient.fetchQrCodeAsync(deviceId, result.orderNo, object : ApiCallback<Bitmap> {
+            override fun onSuccess(bitmap: Bitmap) {
+                if (!isFinishing) {
+                    showQrCodeDialog(channel, result.orderNo, bitmap, result.payUrl, result.qrCode)
+                }
+            }
+
+            override fun onError(code: Int, message: String) {
+                val text = when (code) {
+                    ApiClient.CODE_ORDER_MISSING -> "订单不存在，请重新下单"
+                    ApiClient.CODE_NOT_PAID -> "订单已支付、关闭或过期，请重新下单"
+                    ApiClient.CODE_TOKEN_INVALID -> "登录状态已失效，请稍后重试"
+                    else -> message
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "二维码获取失败：$text，可使用浏览器打开支付链接",
+                    Toast.LENGTH_LONG
+                ).show()
+                val orderUnavailable = code == ApiClient.CODE_ORDER_MISSING ||
+                    code == ApiClient.CODE_NOT_PAID
+                if (orderUnavailable) handleOrderUnavailable(code)
+                if (!isFinishing && !orderUnavailable) {
+                    showQrCodeDialog(
+                        channel, result.orderNo, null, result.payUrl, result.qrCode, text
+                    )
+                }
+                if (code == ApiClient.CODE_TOKEN_INVALID) {
+                    licenseManager.refresh(deviceId) { state -> handleLicenseState(state, false) }
+                }
             }
         })
     }
@@ -1063,6 +1147,18 @@ class MainActivity : Activity() {
         }
         root.addView(browserButton, matchWrap())
 
+        val saveButton = Button(this).apply { text = "保存二维码到相册" }
+        saveButton.isEnabled = bitmap != null
+        saveButton.setOnClickListener {
+            val target = bitmap
+            if (target == null) {
+                toastSaveResult("二维码未获取成功，无法保存")
+            } else {
+                saveQrBitmapToGallery(target, orderNo)
+            }
+        }
+        root.addView(saveButton, matchWrap())
+
         val closeButton = Button(this).apply { text = "关闭" }
         closeButton.setOnClickListener { dialog.dismiss() }
         root.addView(closeButton, matchWrap())
@@ -1075,6 +1171,176 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { qrDialog = null }
         qrDialog = dialog
         dialog.show()
+    }
+
+    /**
+     * 把弹窗里正在展示的二维码 PNG 存进系统相册，解决同一台手机无法扫自己屏幕的问题。
+     * API>=29 走分区存储 MediaStore（无需权限）；API<=28 需要 WRITE_EXTERNAL_STORAGE 运行时授权。
+     * 全流程只做 Toast 提示，不 dismiss 二维码对话框，也不触碰订单轮询。
+     */
+    private fun saveQrBitmapToGallery(bitmap: Bitmap, orderNo: String) {
+        try {
+            if (isFinishing) {
+                toastSaveResult("页面已关闭，保存二维码失败")
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveQrBitmapScopedStorage(bitmap, orderNo)
+            } else if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingSaveBitmap = bitmap
+                pendingSaveOrderNo = orderNo
+                requestPermissions(
+                    arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    REQUEST_SAVE_QR
+                )
+            } else {
+                saveQrBitmapLegacy(bitmap, orderNo)
+            }
+        } catch (e: Exception) {
+            pendingSaveBitmap = null
+            pendingSaveOrderNo = ""
+            toastSaveResult("保存二维码失败：${e.message ?: "未知错误"}")
+        }
+    }
+
+    /** 两个 SDK 分支共用的无损 PNG 写入，不用 insertImage（它固定压缩成 JPEG 质量 50）。 */
+    private fun writeQrPngToUri(uri: Uri, bitmap: Bitmap) {
+        val out = contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("无法打开相册文件")
+        out.use {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) {
+                throw IllegalStateException("二维码图片编码失败")
+            }
+        }
+    }
+
+    private fun qrFileName(orderNo: String): String =
+        "autoscroll_qr_${orderNo.ifEmpty { System.currentTimeMillis().toString() }}.png"
+
+    /** API>=29：写入 Pictures/autoscroll，IS_PENDING 先置 1、写完置 0。不需要任何运行时权限。 */
+    @Suppress("NewApi")
+    private fun saveQrBitmapScopedStorage(bitmap: Bitmap, orderNo: String) {
+        val name = qrFileName(orderNo)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + "/autoscroll"
+            )
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("无法创建相册条目")
+        var published = false
+        try {
+            writeQrPngToUri(uri, bitmap)
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            if (contentResolver.update(uri, values, null, null) <= 0) {
+                throw IllegalStateException("无法发布相册条目")
+            }
+            published = true
+        } finally {
+            if (!published) {
+                try {
+                    contentResolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        toastSaveResult("二维码已保存到相册，可用微信/支付宝扫一扫→相册选择")
+    }
+
+    /**
+     * API<=28：已拿到 WRITE_EXTERNAL_STORAGE 后用 MediaStore 的 DATA 列指定
+     * Pictures/autoscroll/<name>.png，与 >=29 分支共用无损 PNG 写入；补齐 DATE_* 列并扫描刷新相册。
+     * DISPLAY_NAME/DATA/TITLE/MIME_TYPE/DATE_ADDED/DATE_MODIFIED 均为 API 1 起就有的列；
+     * RELATIVE_PATH 与 IS_PENDING 是 API 29 才引入的列，此分支不放，避免低版本 insert 失败。
+     */
+    @Suppress("DEPRECATION")
+    private fun saveQrBitmapLegacy(bitmap: Bitmap, orderNo: String) {
+        val name = qrFileName(orderNo)
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "autoscroll"
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("无法创建相册目录")
+        }
+        val file = File(dir, name)
+        val nowMillis = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.TITLE, name.substringBeforeLast('.'))
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.DATA, file.absolutePath)
+            put(MediaStore.Images.Media.DATE_ADDED, nowMillis / 1000L)
+            put(MediaStore.Images.Media.DATE_TAKEN, nowMillis)
+            put(MediaStore.Images.Media.DATE_MODIFIED, nowMillis / 1000L)
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("无法创建相册条目")
+        var saved = false
+        try {
+            writeQrPngToUri(uri, bitmap)
+            saved = true
+        } finally {
+            if (!saved) {
+                try {
+                    contentResolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                try {
+                    if (file.exists()) file.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        try {
+            MediaScannerConnection.scanFile(
+                this,
+                arrayOf(file.absolutePath),
+                arrayOf("image/png"),
+                null
+            )
+        } catch (_: Exception) {
+        }
+        toastSaveResult("二维码已保存到相册，可用微信/支付宝扫一扫→相册选择")
+    }
+
+    /** 保存结果提示；Toast 本身出错也不允许影响支付流程。 */
+    private fun toastSaveResult(message: String) {
+        try {
+            if (!isFinishing) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_SAVE_QR) return
+        val pending = pendingSaveBitmap
+        val orderNo = pendingSaveOrderNo
+        pendingSaveBitmap = null
+        pendingSaveOrderNo = ""
+        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (pending != null) {
+                saveQrBitmapToGallery(pending, orderNo)
+            } else {
+                toastSaveResult("二维码已失效，请重新下单后保存")
+            }
+        } else {
+            toastSaveResult("需要存储权限才能保存二维码")
+        }
     }
 
     /** 关闭二维码对话框，支付完成或订单关闭时调用。 */
@@ -1235,14 +1501,14 @@ class MainActivity : Activity() {
         }
         if (!licensed) {
             card.addView(TextView(this).apply {
-                text = "请先兑换激活码或购买套餐，总开关已禁用"
+                text = "请先兑换激活码，总开关已禁用"
                 textSize = 12f
             }, matchWrap())
         }
         master.setOnCheckedChangeListener { _, checked ->
             if (checked && !licenseManager.isLicensed) {
                 master.isChecked = false
-                Toast.makeText(this, "授权无效，请先激活或购买套餐", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "授权无效，请先兑换激活码", Toast.LENGTH_LONG).show()
                 return@setOnCheckedChangeListener
             }
             prefs.masterEnabled = checked
@@ -1662,11 +1928,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = if (ServerConfig.FREE_TEST_BUILD) {
-                "版本 1.7.0-test（免费功能测试版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底）"
-            } else {
-                "版本 1.7.0-test（付费版 · 服务地址内置 · 截屏图像识别 · 实时诊断）"
-            }
+            text = "版本 1.8.0-code（激活码版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底）"
             textSize = 11f
         }, matchWrap())
 
@@ -1782,11 +2044,12 @@ class MainActivity : Activity() {
     companion object {
         private const val REFRESH_INTERVAL_MS = 1000L
         private const val REQUEST_NOTIFICATION = 1001
+        private const val REQUEST_SAVE_QR = 1002
         private const val VERIFY_INTERVAL_MS = 30L * 60L * 1000L
         private const val RESUME_SYNC_INTERVAL_MS = 60L * 1000L
         private const val POLL_INTERVAL_MS = 3000L
         private const val POLL_MAX_MS = 5L * 60L * 1000L
         private const val SERVICE_NOT_READY_HINT =
-            "服务未开通：当前版本尚未接入授权与收款服务，开通后即可在此付费并解锁全部功能。"
+            "授权服务暂不可用：本版不提供应用内购买，请使用激活码兑换；若持续失败请联系代理商。"
     }
 }

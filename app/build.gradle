@@ -11,8 +11,8 @@ android {
         applicationId 'com.autoscroll.app'
         minSdk 24
         targetSdk 33
-        versionCode 14
-        versionName '1.7.0-test'
+        versionCode 15
+        versionName '1.8.0-code'
     }
 
     buildTypes {
@@ -34,4 +34,8 @@ android {
 
 dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.10'
+    // 支付宝官方 App 支付 SDK（本地 aar，来自官方公布的 Maven Central 坐标
+    // com.alipay.sdk:alipaysdk-android:15.8.43，sha1 464afa2501d213196548a7c0c078c1e7291cd469）。
+    // 用 file 依赖而非远程仓库依赖，保持零 AndroidX、离线可编译。
+    implementation files('libs/alipaysdk-android-15.8.43.aar')
 }

@@ -257,7 +257,7 @@ object ApiClient {
         val context = appContext ?: throw ApiException(CODE_NOT_INITIALIZED, "网络客户端尚未初始化")
         val base = Prefs(context).apiBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) {
-            throw ApiException(CODE_BAD_CONFIG, "服务尚未开通，请稍后再试")
+            throw ApiException(CODE_BAD_CONFIG, "授权服务暂不可用，请稍后再试")
         }
         if (!base.startsWith("https://", ignoreCase = true) &&
             !base.startsWith("http://", ignoreCase = true)
@@ -404,7 +404,7 @@ object ApiClient {
         val context = appContext ?: throw ApiException(CODE_NOT_INITIALIZED, "网络客户端尚未初始化")
         val base = Prefs(context).apiBaseUrl.trim().trimEnd('/')
         if (base.isEmpty()) {
-            throw ApiException(CODE_BAD_CONFIG, "服务尚未开通，请稍后再试")
+            throw ApiException(CODE_BAD_CONFIG, "授权服务暂不可用，请稍后再试")
         }
         if (!base.startsWith("https://", ignoreCase = true) &&
             !base.startsWith("http://", ignoreCase = true)
@@ -538,7 +538,7 @@ object ApiClient {
             CODE_ORDER_MISSING -> "订单不存在，请重新下单"
             CODE_NOT_PAID -> "订单尚未支付，请完成支付后再查询"
             CODE_SERVER -> "服务器错误，请稍后重试"
-            CODE_BAD_CONFIG -> "服务尚未开通或配置异常，请稍后再试"
+            CODE_BAD_CONFIG -> "授权服务暂不可用或配置异常，请稍后再试"
             CODE_BAD_RESPONSE -> "服务返回数据格式不正确，请稍后重试"
             NETWORK_ERROR -> "网络不可达，请检查手机网络或稍后重试"
             CODE_NOT_INITIALIZED -> "网络客户端尚未初始化"

@@ -200,7 +200,7 @@ class LicenseManager(private val prefs: Prefs) {
     /** 定时调用 verify 刷新授权，服务端时间是唯一到期判断依据。 */
     fun refresh(deviceId: String, callback: (LicenseState) -> Unit) {
         if (!ApiClient.isConfigured()) {
-            callback(currentState("未开通", "服务尚未开通，暂无法刷新授权"))
+            callback(currentState("未开通", "授权服务暂不可用，暂无法刷新授权"))
             return
         }
         if (prefs.deviceToken.isEmpty()) {
@@ -226,13 +226,30 @@ class LicenseManager(private val prefs: Prefs) {
 
     /** 兑换激活码。成功时立即把服务端 license 写入本地缓存。 */
     fun redeem(deviceId: String, rawCode: String, callback: (ActivationResult) -> Unit) {
+        redeemInternal(deviceId, rawCode, true, callback)
+    }
+
+    /**
+     * 兑换激活码的内部实现。
+     *
+     * 1002（token 失效，常见于设备注册未完成或 login 轮换 token 的窗口）时清 token，
+     * 复用既有 bootstrap 重新注册/登录后自动重试一次兑换；allowTokenRetry 只在此入口
+     * 为 true，重试调用传 false，杜绝 1002 递归与重复兑换。bootstrap 沿用 loginRequestId
+     * 丢弃过期登录响应，不会用旧 token 覆盖新 token。
+     */
+    private fun redeemInternal(
+        deviceId: String,
+        rawCode: String,
+        allowTokenRetry: Boolean,
+        callback: (ActivationResult) -> Unit
+    ) {
         val code = rawCode.trim().uppercase(Locale.US)
         if (code.isEmpty()) {
             callback(ActivationResult(false, "请输入激活码"))
             return
         }
         if (!ApiClient.isConfigured()) {
-            callback(ActivationResult(false, "服务尚未开通，暂无法兑换激活码"))
+            callback(ActivationResult(false, "授权服务暂不可用，暂无法兑换激活码"))
             return
         }
         ApiClient.redeemAsync(deviceId, code, object : ApiCallback<LicenseResult> {
@@ -250,6 +267,18 @@ class LicenseManager(private val prefs: Prefs) {
             }
 
             override fun onError(code: Int, message: String) {
+                if (code == ApiClient.CODE_TOKEN_INVALID && allowTokenRetry) {
+                    prefs.deviceToken = ""
+                    bootstrap(deviceId) { _ ->
+                        // 只有 bootstrap 成功写入新 token 才重试；重试时关闭标志，仅一次。
+                        if (prefs.deviceToken.isNotEmpty()) {
+                            redeemInternal(deviceId, rawCode, false, callback)
+                        } else {
+                            callback(ActivationResult(false, "登录状态已失效，请稍后重试"))
+                        }
+                    }
+                    return
+                }
                 val text = when (code) {
                     ApiClient.CODE_CODE_INVALID -> "激活码无效，请检查后重试"
                     ApiClient.CODE_CODE_USED -> "激活码已被使用，请更换激活码"

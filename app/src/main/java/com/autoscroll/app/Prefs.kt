@@ -23,7 +23,7 @@ class Prefs(context: Context) {
 
     /**
      * 服务端接口根地址，编译时内置于 ServerConfig.API_BASE_URL。
-     * 常量为空表示服务尚未开通；界面不提供输入入口，也不回退旧版本保存在本机
+     * 常量为空表示授权服务暂不可用；界面不提供输入入口，也不回退旧版本保存在本机
      * 的地址，确保升级用户不会被误判为「服务已开通」。
      */
     val apiBaseUrl: String

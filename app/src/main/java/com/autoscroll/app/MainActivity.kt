@@ -916,7 +916,7 @@ class MainActivity : Activity() {
         paymentButton: Button
     ) {
         if (!ApiClient.isConfigured()) {
-            Toast.makeText(this, "服务尚未开通，暂无法下单", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "授权服务暂不可用，暂无法下单", Toast.LENGTH_SHORT).show()
             return
         }
         val channel = if (channelGroup.checkedRadioButtonId == alipay.id) "alipay" else "wechat"

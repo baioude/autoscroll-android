@@ -269,9 +269,9 @@ class LicenseManager(private val prefs: Prefs) {
             override fun onError(code: Int, message: String) {
                 if (code == ApiClient.CODE_TOKEN_INVALID && allowTokenRetry) {
                     prefs.deviceToken = ""
-                    bootstrap(deviceId) { _ ->
-                        // 只有 bootstrap 成功写入新 token 才重试；重试时关闭标志，仅一次。
-                        if (prefs.deviceToken.isNotEmpty()) {
+                    bootstrap(deviceId) { state ->
+                        // 只在 bootstrap 明确成功且写入新 token 时重试；重试时关闭标志，仅一次。
+                        if (state.connection == "已连接" && prefs.deviceToken.isNotEmpty()) {
                             redeemInternal(deviceId, rawCode, false, callback)
                         } else {
                             callback(ActivationResult(false, "登录状态已失效，请稍后重试"))

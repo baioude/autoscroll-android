@@ -75,6 +75,17 @@ interface VisualDetector {
     /** 运行时可调阈值，供真机标定；释放阈值由它派生。 */
     var hitThreshold: Float
 
+    /**
+     * 按方向单独设置命中阈值，供「每个 App × 竖屏/横屏」分别标定。
+     * 单套检测器没有方向概念，默认退化为设置 [hitThreshold]；
+     * [OrientationVisualDetector] 覆写为只作用于对应模板集。
+     *
+     * @param orientation Prefs.ORIENTATION_PORTRAIT 或 Prefs.ORIENTATION_LANDSCAPE
+     */
+    fun setThresholdForOrientation(orientation: String, threshold: Float) {
+        hitThreshold = threshold
+    }
+
     /** 输入一张软件位图（ARGB_8888），返回检测结果。必须在后台线程调用。 */
     fun detect(screen: Bitmap): DetectionResult
 
@@ -449,13 +460,18 @@ class OrientationVisualDetector(context: Context) : VisualDetector {
     @Volatile
     private var currentSpec: RoiSpec = ZnccTemplateDetector.PORTRAIT_SPEC
 
-    @Volatile
-    private var pendingThreshold: Float = ZnccTemplateDetector.DEFAULT_THRESHOLD
+    /** 按模板资产（即方向）分别缓存待应用阈值；懒加载时用对应值初始化。 */
+    private val pendingByAsset = HashMap<String, Float>()
+
+    private fun pendingFor(spec: RoiSpec): Float = synchronized(detectors) {
+        pendingByAsset[spec.templateAsset] ?: ZnccTemplateDetector.DEFAULT_THRESHOLD
+    }
 
     private fun detectorFor(spec: RoiSpec): VisualDetector? = synchronized(detectors) {
         detectors.getOrPut(spec.templateAsset) {
             ZnccTemplateDetector.fromAssets(appContext, spec.templateAsset)?.also {
-                it.hitThreshold = pendingThreshold
+                it.hitThreshold = pendingByAsset[spec.templateAsset]
+                    ?: ZnccTemplateDetector.DEFAULT_THRESHOLD
             }
         }
     }
@@ -466,15 +482,38 @@ class OrientationVisualDetector(context: Context) : VisualDetector {
     override val templateInfo: String
         get() = detectorFor(currentSpec)?.templateInfo ?: "模板未加载，检测未启用"
 
-    /** 阈值改动对所有已加载 / 后续懒加载的检测器同步生效。 */
+    /**
+     * 兼容旧调用的全局 setter：会广播给两套检测器，因此「按 (App, 方向) 标定」的
+     * 链路一律走 [setThresholdForOrientation]，不使用本 setter。
+     */
     override var hitThreshold: Float
-        get() = pendingThreshold
+        get() = pendingFor(currentSpec)
         set(value) {
-            pendingThreshold = value.coerceIn(0.40f, 0.95f)
+            val v = value.coerceIn(0.40f, 0.95f)
             synchronized(detectors) {
-                detectors.values.forEach { it?.hitThreshold = pendingThreshold }
+                pendingByAsset[ZnccTemplateDetector.PORTRAIT_SPEC.templateAsset] = v
+                pendingByAsset[ZnccTemplateDetector.LANDSCAPE_SPEC.templateAsset] = v
+                detectors.values.forEach { it?.hitThreshold = v }
             }
         }
+
+    /**
+     * 只设置指定方向对应模板集的阈值，做到竖屏 / 横屏各配各的值。
+     * 值同时写入懒加载缓存，因此「界面先保存、方向检测器后加载」也不会丢配置。
+     * detector 仍是唯一判定点：最终仍落到具体 ZnccTemplateDetector.hitThreshold。
+     */
+    override fun setThresholdForOrientation(orientation: String, threshold: Float) {
+        val spec = if (orientation == Prefs.ORIENTATION_LANDSCAPE) {
+            ZnccTemplateDetector.LANDSCAPE_SPEC
+        } else {
+            ZnccTemplateDetector.PORTRAIT_SPEC
+        }
+        val value = threshold.coerceIn(0.40f, 0.95f)
+        synchronized(detectors) {
+            pendingByAsset[spec.templateAsset] = value
+            detectors[spec.templateAsset]?.hitThreshold = value
+        }
+    }
 
     override fun detect(screen: Bitmap): DetectionResult {
         val spec = ZnccTemplateDetector.specFor(screen)

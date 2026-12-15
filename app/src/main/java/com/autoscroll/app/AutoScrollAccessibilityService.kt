@@ -168,6 +168,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         }
         // 截屏能力只在服务真正连接后可用，故在此启动识别循环（正式版按授权门禁）。
         startVisualScanIfAllowed()
+        // 悬浮窗权限已授予时自动恢复汽水音乐循环面板；服务内无权限直接跳过，
+        // 绝不从 Service 弹出系统设置页。
+        OverlayController.showIfPermitted(applicationContext)
         if (!ServerConfig.FREE_TEST_BUILD) {
             if (licenseManager.isLicensed) engine.start() else engine.stop()
         }
@@ -310,6 +313,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         visualScanController?.shutdown()
         visualScanController = null
         activeVisualScanController = null
+        OverlayController.hide(applicationContext)
         markConnected(false)
         screenReceiver?.let {
             try {
@@ -452,7 +456,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         fun requestVisualScan(): Boolean =
             activeVisualScanController?.requestOnce() ?: false
 
-        /** 界面调整灵敏度后立即同步给检测器。 */
+        /** 界面调整阈值后按当前 (App, 方向) 重新应用给对应检测器。 */
         fun applyVisualThreshold() {
             activeVisualScanController?.applyThreshold()
         }

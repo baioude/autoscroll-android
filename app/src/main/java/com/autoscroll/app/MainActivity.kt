@@ -18,7 +18,9 @@ import android.os.Looper
 import android.media.MediaScannerConnection
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -82,6 +84,12 @@ class MainActivity : Activity() {
     private var pollStartedAt: Long = 0L
     private var lastOrderError: String = ""
     private var paymentStatusValue: String = ""
+    /**
+     * 兑换激活码输入框的当前文本。render() 会 removeAllViews() 全量重建卡片，
+     * 而 EditText 无 id / 无状态保存；缓存一份文本，避免异步 verify / 兑换成功回调
+     * 触发的 render() 清空「正在输入的下一个码」。仅兑换成功时清空。
+     */
+    private var pendingActivationInput: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,6 +135,10 @@ class MainActivity : Activity() {
         super.onResume()
         // 授权状态或无障碍开关可能在外部被修改，返回界面时重新渲染。
         render()
+        // 悬浮窗授权页返回后自动补一次显示，避免用户再点一次「显示悬浮按钮」。
+        if (Settings.canDrawOverlays(this) && OverlayController.consumePermissionRequest()) {
+            OverlayController.showIfPermitted(this)
+        }
         if (!ServerConfig.FREE_TEST_BUILD) {
             if (System.currentTimeMillis() - lastSyncAttemptAt > RESUME_SYNC_INTERVAL_MS) syncLicense()
             if (prefs.pendingOrderNo.isNotEmpty() && orderPollRunnable == null) startOrderPolling(false)
@@ -178,7 +190,10 @@ class MainActivity : Activity() {
         } else {
             // 激活码授权版：不挂载 addPurchaseCard()，本版不提供应用内付费入口。
             // 付费卡与支付宝/微信支付代码完整保留，供以后启用，只是不在首屏展示。
-            if (licenseManager.isLicensed) addLicenseStatusCard() else addActivationCard()
+            // 兑换卡常驻：已授权后也要能继续兑换新码叠加授权时长（服务端按 device_id
+            // 以 max(当前时间, 已有最新 expire_at) 为基准叠加）；状态卡置于兑换卡上方。
+            if (licenseManager.isLicensed) addLicenseStatusCard()
+            addActivationCard()
             // 总开关带授权门禁，替代免费测试版的 addSimpleGlobalCard()，不绕过授权。
             addGlobalCard()
             // 以下功能卡与授权方式无关，与免费测试版首屏保持一致，切版不丢功能：
@@ -316,8 +331,64 @@ class MainActivity : Activity() {
                     if (prefs.lastActiveProfile == profile.name) "  ｜ 当前生效 ✓" else ""
                 textSize = 11f
             }, matchWrap())
+
+            // 只有短剧 / 漫剧走图像识别，才需要按方向单独标定阈值；抖音、汽水音乐不加。
+            if (profile.mode == AppProfiles.MODE_DRAMA_READY) {
+                card.addView(TextView(this).apply {
+                    text = "本 App 竖屏 / 横屏各配一个命中阈值：竖屏看底部提示条，横屏看右上角提示条。"
+                    textSize = 11f
+                }, matchWrap())
+                addProfileThresholdRow(card, profile.key, Prefs.ORIENTATION_PORTRAIT, "竖屏阈值")
+                addProfileThresholdRow(card, profile.key, Prefs.ORIENTATION_LANDSCAPE, "横屏阈值")
+            }
             renderTarget.addView(card, matchWrap())
         }
+    }
+
+    /**
+     * 单个 App × 单个方向的阈值输入行，复用「保存灵敏度」的数字输入 + 保存按钮 + toast 样式。
+     * 输入为百分比，落盘为千分制（pct*10、范围 40~95 / 400~950）。
+     * 横屏负样本最高 0.6647，低于 665‰ 必然误触，保存时钳制到 665‰ 并明确提示。
+     */
+    private fun addProfileThresholdRow(
+        card: LinearLayout,
+        key: String,
+        orientation: String,
+        label: String
+    ) {
+        card.addView(TextView(this).apply {
+            text = "${label}（默认 72%，范围 40~95%，改完下一帧生效）"
+            textSize = 11f
+        }, matchWrap())
+
+        val current = prefs.getProfileThreshold(key, orientation)
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format("%.1f", current / 10f))
+            hint = "${label}百分比（40~95，默认 72）"
+            setSingleLine(true)
+        }
+        card.addView(input, matchWrap())
+
+        val button = Button(this).apply { text = "保存${label}" }
+        button.setOnClickListener {
+            val pct = input.text.toString().toDoubleOrNull()?.coerceIn(40.0, 95.0) ?: 72.0
+            var permille = (pct * 10).toInt().coerceIn(400, 950)
+            val clamped = orientation == Prefs.ORIENTATION_LANDSCAPE &&
+                permille < MIN_LANDSCAPE_THRESHOLD_PERMILLE
+            if (clamped) permille = MIN_LANDSCAPE_THRESHOLD_PERMILLE
+            prefs.setProfileThreshold(key, orientation, permille)
+            input.setText(String.format("%.1f", permille / 10f))
+            AutoScrollAccessibilityService.applyVisualThreshold()
+            toast(
+                if (clamped) {
+                    "横屏低于 66.5% 会误触，已调整为 66.5%"
+                } else {
+                    "${label}已设为 ${permille / 10f}%，下一帧生效"
+                }
+            )
+        }
+        card.addView(button, matchWrap())
     }
 
     /**
@@ -387,9 +458,15 @@ class MainActivity : Activity() {
             val pct = thresholdInput.text.toString().toIntOrNull()?.coerceIn(40, 95) ?: 72
             prefs.visualThresholdPermille = pct * 10
             AutoScrollAccessibilityService.applyVisualThreshold()
-            toast("命中阈值已设为 $pct%，下一帧生效")
+            toast("已保存兼容默认值 $pct%，并按当前 App / 方向重新应用实际阈值")
         }
         card.addView(thresholdButton, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "说明：上方全局灵敏度仅保留为兼容默认值（默认 72%）；红果免费短剧 / " +
+                "漫剧的竖屏、横屏阈值请在上方对应 App 卡片里分别设置，按当前生效 App 与屏幕方向优先生效。"
+            textSize = 11f
+        }, matchWrap())
 
         card.addView(TextView(this).apply {
             text = "自检用法：把手机停在出现「上滑继续观看短剧 / 剧集」的画面，回到本页点上方按钮，再看「实时识别」第 ⑥ 行。相似度接近或超过阈值就是命中；若显示「近乎全黑」，说明该 App 禁止截屏，请开启「兼容模式」或「定时兜底」。竖屏看底部提示条，横屏看右上角提示条；若 ⑥ 行的方向 / ROI / 模板集与实际方向不符，或门控通过数为 0，先对照第 ⑥ 行排查方向自适应 ROI 与模板集。"
@@ -743,10 +820,10 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 未授权时的激活区，激活码由服务端校验。 */
+    /** 兑换激活码区（常驻）；激活码由服务端校验，可反复兑换叠加授权时长。 */
     private fun addActivationCard() {
         val card = card()
-        card.addView(sectionLabel("激活授权"))
+        card.addView(sectionLabel("激活授权 · 兑换激活码"))
 
         card.addView(TextView(this).apply {
             text = "激活码档位：周卡（7 天） / 月卡（30 天） / 年卡（365 天）"
@@ -754,7 +831,8 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "请输入服务商发放的激活码兑换授权。本版不提供应用内购买；旧版离线码不再由本机放行，需由服务端导入后兑换。"
+            text = "请输入服务商发放的激活码兑换授权，可继续兑换新码叠加授权时长；" +
+                "本版不提供应用内购买；旧版离线码不再由本机放行，需由服务端导入后兑换。"
             textSize = 12f
         }, matchWrap())
 
@@ -763,6 +841,17 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
             setSingleLine(true)
         }
+        // render() 全量重建视图，回填缓存文本；输入变化实时写回缓存，
+        // 这样兑换成功回调 / 异步 verify 触发的 render() 都不会打断继续输入下一个码。
+        input.setText(pendingActivationInput)
+        input.setSelection(input.text.length)
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                pendingActivationInput = s?.toString().orEmpty()
+            }
+        })
         card.addView(input, matchWrap())
 
         val redeemButton = Button(this).apply { text = "兑换激活码" }
@@ -777,6 +866,8 @@ class MainActivity : Activity() {
                 redeemButton.isEnabled = true
                 Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
                 if (result.success) {
+                    // 码已用掉，清空缓存；失败 / 其它 render() 一律保留输入内容。
+                    pendingActivationInput = ""
                     lastKnownLicensed = true
                     render()
                 }
@@ -813,6 +904,12 @@ class MainActivity : Activity() {
             syncLicense()
         }
         card.addView(changeButton, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "「解除本机授权」仅清除本机缓存并重新登录，不会作废激活码；" +
+                "服务端仍有效的授权会写回本机。要叠加时长请继续在下方兑换新码。"
+            textSize = 11f
+        }, matchWrap())
         renderTarget.addView(card, matchWrap())
     }
 
@@ -1843,6 +1940,8 @@ class MainActivity : Activity() {
 
         val overlayPermissionButton = Button(this).apply { text = "开启悬浮窗权限" }
         overlayPermissionButton.setOnClickListener {
+            // 记录「请求过授权」，从系统设置页返回时 onResume 自动显示面板。
+            OverlayController.markPermissionRequested()
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
@@ -1966,8 +2065,15 @@ class MainActivity : Activity() {
                 else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"
                 val vScale = prefs.lastVisualScale
                 val scaleText = if (vScale < 0f) "-" else String.format("%.2f", vScale)
+                // ⑥ 行显示当前生效的 (App, 方向) 阈值，不再显示全局兼容默认值避免误报。
+                val metrics = resources.displayMetrics
+                val effOrientation = Prefs.orientationOfScreen(metrics.widthPixels, metrics.heightPixels)
+                val effKey = prefs.activeDramaThresholdKey()
+                val effThreshold = prefs.getProfileThreshold(effKey, effOrientation)
+                val effApp = AppProfiles.byKey(effKey)?.name ?: "-"
+                val effOrientName = Prefs.orientationLabel(effOrientation)
                 liveVisualText?.text = "⑥ 图像识别：$vAgo ｜ 相似度 " +
-                    "${prefs.lastVisualScorePermille / 10f}%（阈值 ${prefs.visualThresholdPermille / 10f}%）｜ " +
+                    "${prefs.lastVisualScorePermille / 10f}%（阈值 ${effThreshold / 10f}% · $effApp/$effOrientName）｜ " +
                     "${if (prefs.lastVisualHit) "命中 ✓" else "未命中"} ｜ " +
                     "尺度 $scaleText ｜ 第 ${prefs.visualScanCount} 次 ｜ ${prefs.lastVisualStatus} ｜ " +
                     "方向 ${prefs.lastVisualOrientation.ifEmpty { "-" }} ｜ " +
@@ -2047,6 +2153,8 @@ class MainActivity : Activity() {
         private const val REQUEST_SAVE_QR = 1002
         private const val VERIFY_INTERVAL_MS = 30L * 60L * 1000L
         private const val RESUME_SYNC_INTERVAL_MS = 60L * 1000L
+        /** 横屏阈值下限（千分制）：负样本最高 0.6647，低于 665‰ 会误触。 */
+        private const val MIN_LANDSCAPE_THRESHOLD_PERMILLE = 665
         private const val POLL_INTERVAL_MS = 3000L
         private const val POLL_MAX_MS = 5L * 60L * 1000L
         private const val SERVICE_NOT_READY_HINT =

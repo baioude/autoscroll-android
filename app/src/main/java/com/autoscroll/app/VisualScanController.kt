@@ -89,9 +89,26 @@ class VisualScanController(
         lowScoreStreak = 0
     }
 
-    /** 界面改动阈值后立即作用于下一帧；detector 是唯一判定点。 */
+    /** 当前方向：与 ZnccTemplateDetector.specFor 共用的「宽 > 高」口径。 */
+    private fun currentOrientation(): String {
+        val metrics = service.resources.displayMetrics
+        return Prefs.orientationOfScreen(metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /**
+     * 按 (当前生效 App, 指定方向) 读取阈值，只写给该方向的检测器。
+     * 不再读写全局 visualThresholdPermille；detector 仍是唯一判定点。
+     */
+    private fun applyThresholdFor(orientation: String) {
+        val det = detector ?: return
+        val key = prefs.activeDramaThresholdKey()
+        val permille = prefs.getProfileThreshold(key, orientation)
+        det.setThresholdForOrientation(orientation, permille / 1000f)
+    }
+
+    /** 界面改动阈值后立即作用于下一帧；按当前 (App, 方向) 重新应用。 */
     fun applyThreshold() {
-        detector?.hitThreshold = prefs.visualThresholdPermille / 1000f
+        applyThresholdFor(currentOrientation())
     }
 
     fun setScreenOn(on: Boolean) {
@@ -155,8 +172,9 @@ class VisualScanController(
         // 并发保护对所有路径生效（含界面手动自检）：同一时刻只允许一帧在飞。
         if (!capturing.compareAndSet(false, true)) return
         lastScanElapsed = SystemClock.elapsedRealtime()
-        // 每帧同步一次界面阈值，用户改完立刻生效，无需重启服务。
-        det.hitThreshold = prefs.visualThresholdPermille / 1000f
+        // 每帧按当前 (App, 方向) 重新同步界面阈值，用户改完立刻生效，无需重启服务。
+        // 不使用全局 visualThresholdPermille，也不广播同一个值给两套检测器。
+        applyThresholdFor(currentOrientation())
         captureFrame(det)
     }
 
@@ -180,6 +198,11 @@ class VisualScanController(
                             hwBmp = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                             swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
                             val res = if (swBmp != null) {
+                                // 用真实位图的宽高复核方向（specFor 同一口径），避免
+                                // 旋转过渡期 displayMetrics 与实际截屏方向不一致时取错阈值。
+                                applyThresholdFor(
+                                    Prefs.orientationOfScreen(swBmp.width, swBmp.height)
+                                )
                                 det.detect(swBmp)
                             } else {
                                 DetectionResult(false, 0f, 0, 0, "截屏位图转换失败")

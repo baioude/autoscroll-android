@@ -312,6 +312,39 @@ class Prefs(context: Context) {
         sp.edit().putBoolean("${KEY_PROFILE_ENABLED}_$key", value).apply()
     }
 
+    /**
+     * 读取某个固定 App 在某个方向上的图像识别命中阈值（千分制，400~950）。
+     *
+     * 键沿用 getProfilePackage / isProfileEnabled 的后缀风格，形如
+     * `profile_threshold_hongguo_drama_portrait`，与全局 [visualThresholdPermille]
+     * 相互独立；默认 720 即 0.72，与 [ZnccTemplateDetector.DEFAULT_THRESHOLD] 对齐。
+     *
+     * @param key AppProfiles 的 profile.key
+     * @param orientation [ORIENTATION_PORTRAIT] 或 [ORIENTATION_LANDSCAPE]
+     */
+    fun getProfileThreshold(key: String, orientation: String): Int =
+        sp.getInt("${KEY_PROFILE_THRESHOLD}_${key}_${orientation}", 720).coerceIn(400, 950)
+
+    /** 保存某个固定 App 在某个方向上的图像识别命中阈值。 */
+    fun setProfileThreshold(key: String, orientation: String, permille: Int) {
+        sp.edit()
+            .putInt("${KEY_PROFILE_THRESHOLD}_${key}_${orientation}", permille.coerceIn(400, 950))
+            .apply()
+    }
+
+    /**
+     * 当前生效的短剧 / 漫剧 App 的 profile.key。
+     * lastActiveProfile 保存的是 AppProfiles.match 写入的中文名称；包名未匹配 / 命中抖音或
+     * 汽水音乐时回退到 [AppProfiles.KEY_HONGGUO_DRAMA]，保证阈值链路始终有确定取值。
+     */
+    fun activeDramaThresholdKey(): String {
+        val active = lastActiveProfile
+        val profile = AppProfiles.ALL.firstOrNull {
+            it.name == active && it.mode == AppProfiles.MODE_DRAMA_READY
+        }
+        return profile?.key ?: AppProfiles.KEY_HONGGUO_DRAMA
+    }
+
     /** 汽水音乐：用户用「屏幕取点」保存的标记点 JSON。 */
     var markersJson: String
         get() = sp.getString(KEY_MARKERS_JSON, "") ?: ""
@@ -471,6 +504,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_VISUAL_GATE_TOTAL = "last_visual_gate_total"
         private const val KEY_PROFILE_PACKAGE = "profile_package"
         private const val KEY_PROFILE_ENABLED = "profile_enabled"
+        private const val KEY_PROFILE_THRESHOLD = "profile_threshold"
         private const val KEY_MARKERS_JSON = "markers_json"
         private const val KEY_TIMED_ACTIONS_JSON = "timed_actions_json"
         private const val KEY_LAST_ACTIVE_PROFILE = "last_active_profile"
@@ -478,5 +512,17 @@ class Prefs(context: Context) {
         private const val KEY_TARGET_ENABLED = "target_enabled"
         private const val KEY_TARGET_INTERVAL = "target_interval"
         private const val KEY_TARGET_MODE = "target_mode"
+
+        /** 按 (App, 方向) 取阈值时使用的方向标识，也是 SharedPreferences 键后缀。 */
+        const val ORIENTATION_PORTRAIT = "portrait"
+        const val ORIENTATION_LANDSCAPE = "landscape"
+
+        /** 方向判定的唯一口径：与 ZnccTemplateDetector.specFor 的「宽 > 高」完全一致。 */
+        fun orientationOfScreen(width: Int, height: Int): String =
+            if (width > height) ORIENTATION_LANDSCAPE else ORIENTATION_PORTRAIT
+
+        /** 方向标识的中文显示名，供界面与诊断行使用。 */
+        fun orientationLabel(orientation: String): String =
+            if (orientation == ORIENTATION_LANDSCAPE) "横屏" else "竖屏"
     }
 }

@@ -437,6 +437,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_PICK_MODE_ACTIVE, false)
         set(value) = sp.edit().putBoolean(KEY_PICK_MODE_ACTIVE, value).apply()
 
+    /** 取点网格内蓝色命名面板的横向拖动偏移（像素），默认 0；换方向时清零。 */
+    var gridPanelOffsetX: Int
+        get() = sp.getInt(KEY_GRID_PANEL_OFFSET_X, 0)
+        set(value) = sp.edit().putInt(KEY_GRID_PANEL_OFFSET_X, value).apply()
+
+    /** 取点网格内蓝色命名面板的纵向拖动偏移（像素），默认 0；换方向时清零。 */
+    var gridPanelOffsetY: Int
+        get() = sp.getInt(KEY_GRID_PANEL_OFFSET_Y, 0)
+        set(value) = sp.edit().putInt(KEY_GRID_PANEL_OFFSET_Y, value).apply()
+
     /** 最近一次命中的固定 App 名称，供首屏显示当前生效项。 */
     var lastActiveProfile: String
         get() = sp.getString(KEY_LAST_ACTIVE_PROFILE, "") ?: ""
@@ -593,6 +603,8 @@ class Prefs(context: Context) {
         private const val KEY_MARKERS_JSON = "markers_json"
         private const val KEY_TIMED_ACTIONS_JSON = "timed_actions_json"
         private const val KEY_PICK_MODE_ACTIVE = "pick_mode_active"
+        private const val KEY_GRID_PANEL_OFFSET_X = "grid_panel_offset_x"
+        private const val KEY_GRID_PANEL_OFFSET_Y = "grid_panel_offset_y"
         private const val KEY_LAST_ACTIVE_PROFILE = "last_active_profile"
         private const val KEY_CUSTOM_PACKAGES = "custom_packages"
         private const val KEY_TARGET_ENABLED = "target_enabled"

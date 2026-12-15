@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 
 /**
  * 全局悬浮「屏幕取点网格」控制器。
@@ -54,6 +55,8 @@ object GridOverlayController {
     private var gridView: GridView? = null
     private var nameInput: EditText? = null
     private var hintText: TextView? = null
+    /** 网格窗口内的蓝色命名面板（root 的子 View），拖动只改它的 translation。 */
+    private var panelView: View? = null
     private var orientationAtShow: Int = Configuration.ORIENTATION_UNDEFINED
     private var pendingX: Int = -1
     private var pendingY: Int = -1
@@ -158,6 +161,49 @@ object GridOverlayController {
         panel.addView(hint, fullWidth())
         panel.addView(inputRow, fullWidth())
         panel.addView(actionRow, fullWidth())
+        panelView = panel
+        // 读回上次拖动位置；此刻 panel 尚未 layout，先按已有尺寸钳制一次，
+        // addView 后再 post 一次用真实宽高重新钳制，保证不会落在屏幕外。
+        restorePanelOffset()
+        panel.post { restorePanelOffset() }
+
+        // 面板整体可拖动：只移动子 View 的 translation，绝不改窗口 params.x/y，
+        // 否则整个网格窗口会一起被移走。挂在面板根布局与 hint 文字行两处：
+        // 子按钮 / EditText 各自消费点击，只有空白 / 文字行能拖动。
+        var initialTranslationX = 0f
+        var initialTranslationY = 0f
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        val dragListener = View.OnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialTranslationX = panel.translationX
+                    initialTranslationY = panel.translationY
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    applyPanelTranslation(
+                        initialTranslationX + event.rawX - initialTouchX,
+                        initialTranslationY + event.rawY - initialTouchY
+                    )
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val moved = abs(event.rawX - initialTouchX) > 8 ||
+                        abs(event.rawY - initialTouchY) > 8
+                    if (moved) {
+                        p.gridPanelOffsetX = panel.translationX.toInt()
+                        p.gridPanelOffsetY = panel.translationY.toInt()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        panel.setOnTouchListener(dragListener)
+        hint.setOnTouchListener(dragListener)
 
         val root = FrameLayout(ctx)
         root.addView(grid, FrameLayout.LayoutParams(
@@ -180,6 +226,7 @@ object GridOverlayController {
             Toast.makeText(ctx, "悬浮窗显示失败，请检查悬浮窗权限后重试", Toast.LENGTH_LONG).show()
             p.pickModeActive = false
             prefs = null
+            panelView = null
             appContext = null
             orientationAtShow = Configuration.ORIENTATION_UNDEFINED
             // 恢复面板（showIfPermitted 自带需求 A 的汽水组门禁）。
@@ -222,6 +269,7 @@ object GridOverlayController {
         gridView = null
         nameInput = null
         hintText = null
+        panelView = null
         prefs?.pickModeActive = false
         prefs = null
         points = emptyList()
@@ -238,6 +286,9 @@ object GridOverlayController {
         if (orientationAtShow == Configuration.ORIENTATION_UNDEFINED) return
         if (orientation == orientationAtShow) return
         val ctx = appContext ?: return
+        // 换方向清掉拖动记忆，避免竖屏拖到一半的位置带到横屏。
+        prefs?.gridPanelOffsetX = 0
+        prefs?.gridPanelOffsetY = 0
         Toast.makeText(ctx, "屏幕方向已变化，请重新取点", Toast.LENGTH_LONG).show()
         // 只隐藏并提示，绝不改写已存 marker 的 x / y。
         hide(ctx)
@@ -282,6 +333,12 @@ object GridOverlayController {
         } catch (e: IllegalArgumentException) {
             return
         }
+        // 点已选完，不再需要遮挡释放；面板若被拖到屏幕下半部会被软键盘盖住输入框，
+        // 因此临时移回顶部（只改 translationY，保留 translationX），输入结束后恢复记忆偏移。
+        val panel = panelView
+        if (panel != null && isPanelInLowerHalf(panel)) {
+            applyPanelTranslation(panel.translationX, 0f)
+        }
         input.isFocusableInTouchMode = true
         input.requestFocus()
         val imm = appContext?.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -301,6 +358,8 @@ object GridOverlayController {
         pendingY = -1
         hintText?.text = defaultHint()
         gridView?.invalidate()
+        // 输入结束后恢复用户记忆的偏移（保存成功 / 取消选点 / 退出取点都会走到这里）。
+        restorePanelOffset()
         val wm = windowManager ?: return
         val root = rootView ?: return
         val params = layoutParams ?: return
@@ -348,7 +407,42 @@ object GridOverlayController {
         gridView?.invalidate()
     }
 
-    private fun defaultHint(): String = "点网格选位置 → 输入名称 → 保存；坐标为屏幕绝对像素，只管当前方向"
+    /** 面板中心是否落在屏幕下半部：此时软键盘会盖住输入框，需要临时移回顶部。 */
+    private fun isPanelInLowerHalf(panel: View): Boolean {
+        val ctx = appContext ?: return false
+        val screenH = ctx.resources.displayMetrics.heightPixels.toFloat()
+        return panel.translationY + panel.height / 2f > screenH / 2f
+    }
+
+    /** 钳制平移量：至少保留一半面板留在屏内，绝不允许拖出屏幕后找不回来。 */
+    private fun clampPanelTranslation(x: Float, y: Float): Pair<Float, Float> {
+        val panel = panelView ?: return Pair(x, y)
+        val ctx = appContext ?: return Pair(x, y)
+        val metrics = ctx.resources.displayMetrics
+        val pw = panel.width.toFloat().coerceAtLeast(1f)
+        val ph = panel.height.toFloat().coerceAtLeast(1f)
+        return Pair(
+            x.coerceIn(-pw / 2f, metrics.widthPixels - pw / 2f),
+            y.coerceIn(-ph / 2f, metrics.heightPixels - ph / 2f)
+        )
+    }
+
+    /** 应用（并钳制）平移，只作用于 root 的子 View，不动窗口 params.x/y。 */
+    private fun applyPanelTranslation(x: Float, y: Float) {
+        val panel = panelView ?: return
+        val (cx, cy) = clampPanelTranslation(x, y)
+        panel.translationX = cx
+        panel.translationY = cy
+    }
+
+    /** 从 prefs 读回用户记忆的拖动偏移并应用，下次打开取点面板还在原处。 */
+    private fun restorePanelOffset() {
+        val p = prefs ?: return
+        applyPanelTranslation(p.gridPanelOffsetX.toFloat(), p.gridPanelOffsetY.toFloat())
+    }
+
+    private fun defaultHint(): String =
+        "点网格选位置 → 输入名称 → 保存；坐标为屏幕绝对像素，只管当前方向（按住此处可拖动）"
 
     private fun fullWidth(): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
@@ -421,7 +515,7 @@ object GridOverlayController {
             }
             val pts = pointsProvider()
             canvas.drawText("网格每格 10%｜坐标：屏幕绝对像素｜已有点位 ${pts.size} 个", 24f, h - 90f, textPaint)
-            canvas.drawText("点一下位置 → 上方输入名称 → 保存", 24f, h - 40f, hintPaint)
+            canvas.drawText("点一下位置 → 在蓝色面板输入名称 → 保存", 24f, h - 40f, hintPaint)
             for (p in pts) {
                 canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), 14f, dotPaint)
                 canvas.drawText(p.name, p.x.toFloat() + 20f, p.y.toFloat() - 18f, textPaint)

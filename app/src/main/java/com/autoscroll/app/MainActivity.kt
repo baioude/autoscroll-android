@@ -38,6 +38,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.alipay.sdk.app.PayTask
 import java.io.File
+import java.util.Locale
 
 /**
  * 主界面。
@@ -364,7 +365,7 @@ class MainActivity : Activity() {
         val current = prefs.getProfileThreshold(key, orientation)
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(String.format("%.1f", current / 10f))
+            setText(String.format(Locale.US, "%.1f", current / 10f))
             hint = "${label}百分比（40~95，默认 72）"
             setSingleLine(true)
         }
@@ -378,7 +379,7 @@ class MainActivity : Activity() {
                 permille < MIN_LANDSCAPE_THRESHOLD_PERMILLE
             if (clamped) permille = MIN_LANDSCAPE_THRESHOLD_PERMILLE
             prefs.setProfileThreshold(key, orientation, permille)
-            input.setText(String.format("%.1f", permille / 10f))
+            input.setText(String.format(Locale.US, "%.1f", permille / 10f))
             AutoScrollAccessibilityService.applyVisualThreshold()
             toast(
                 if (clamped) {
@@ -442,14 +443,15 @@ class MainActivity : Activity() {
         card.addView(scanButton, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "灵敏度标定（真机必看）：默认阈值 72%。若第 ⑥ 行显示「相似度 65% 但没滑」，说明提示条在真机上得分偏低，可微调阈值；若普通画面也被判成命中，就调高。范围 40~95%，改完立刻生效，不用重装。"
+            text = "下方输入框仅为兼容默认值（默认 72%），不影响识别，点了保存也不会改变实际判定；" +
+                "请到上方红果免费短剧 / 漫剧卡片按竖屏、横屏分别设置阈值（范围 40~95%）。"
             textSize = 11f
         }, matchWrap())
 
         val thresholdInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText((prefs.visualThresholdPermille / 10).toString())
-            hint = "命中阈值百分比（40~95）"
+            hint = "兼容默认值（不影响识别）"
             setSingleLine(true)
         }
         card.addView(thresholdInput, matchWrap())

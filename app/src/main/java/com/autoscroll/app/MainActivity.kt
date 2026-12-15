@@ -81,6 +81,8 @@ class MainActivity : Activity() {
     private var lastConnection: String = "未连接"
     private var lastDetail: String = ""
     private var lastKnownLicensed: Boolean = false
+    /** 上次 render() 时的已退款失效标记，供异步 verify 回调判断是否必须重建界面。 */
+    private var lastKnownRevoked: Boolean = false
     private var lastSyncAttemptAt: Long = 0L
     private var pollStartedAt: Long = 0L
     private var lastOrderError: String = ""
@@ -164,6 +166,7 @@ class MainActivity : Activity() {
 
     /** 根据授权状态重建界面。 */
     private fun render() {
+        lastKnownRevoked = prefs.licenseRevoked
         renderTarget = container
         container.removeAllViews()
         foregroundText = null
@@ -200,6 +203,8 @@ class MainActivity : Activity() {
             // 兑换卡常驻：已授权后也要能继续兑换新码叠加授权时长（服务端按 device_id
             // 以 max(当前时间, 已有最新 expire_at) 为基准叠加）；状态卡置于兑换卡上方。
             if (licenseManager.isLicensed) addLicenseStatusCard()
+            // 已退款失效专用提示挂在 isLicensed 门禁之外，未授权时也一定看得到。
+            addRevokedNotice()
             addActivationCard()
             // 总开关带授权门禁，替代免费测试版的 addSimpleGlobalCard()，不绕过授权。
             addGlobalCard()
@@ -909,6 +914,24 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
+    /**
+     * 已退款失效专用提示。
+     * 不放在 addLicenseStatusCard() 里：授权被撤销后该卡因 isLicensed=false 根本不会挂载，
+     * 用户会永远看不到提示。render() 全量重建时按 prefs.licenseRevoked 决定是否添加。
+     * 只用现有 R.color 与 TextView 样式，不新增资源文件。
+     */
+    private fun addRevokedNotice() {
+        if (!prefs.licenseRevoked) return
+        val notice = TextView(this).apply {
+            text = LicenseManager.REVOKED_DETAIL
+            textSize = 15f
+            setTextColor(resources.getColor(R.color.accent, theme))
+            setBackgroundColor(resources.getColor(R.color.card_background, theme))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        renderTarget.addView(notice, matchWrap())
+    }
+
     /** 兑换激活码区（常驻）；激活码由服务端校验，可反复兑换叠加授权时长。 */
     private fun addActivationCard() {
         val card = card()
@@ -955,6 +978,8 @@ class MainActivity : Activity() {
                 redeemButton.isEnabled = true
                 Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
                 if (result.success) {
+                    // 兑换新码成功后清除已退款失效提示，避免残留；只在回调里清一次。
+                    prefs.licenseRevoked = false
                     // 码已用掉，清空缓存；失败 / 其它 render() 一律保留输入内容。
                     pendingActivationInput = ""
                     lastKnownLicensed = true
@@ -1633,7 +1658,9 @@ class MainActivity : Activity() {
         }
         AutoScrollAccessibilityService.onLicenseChanged(state.licensed)
         lastKnownLicensed = state.licensed
-        if (forceRender || state.licensed != licensedBefore) {
+        // 撤销标记可能在授权态未翻转时发生变化，也需要重建界面才能显示 / 撤掉专用提示。
+        val revokedChanged = prefs.licenseRevoked != lastKnownRevoked
+        if (forceRender || state.licensed != licensedBefore || revokedChanged) {
             render()
         } else {
             refreshServiceStatus()

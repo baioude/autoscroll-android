@@ -64,6 +64,16 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_LICENSE_SOURCE, "") ?: ""
         set(value) = sp.edit().putString(KEY_LICENSE_SOURCE, value).apply()
 
+    /**
+     * 授权被服务端撤销（换码后 expire_at 置为 now-1）的专用提示标记，默认 false。
+     * 只在「此前缓存过有效授权 + 本次 verify 返回 valid=false + 来源为激活码」时置位，
+     * 由 LicenseManager.applyServerLicense 写入；兑换新码成功或拿到有效授权时清除。
+     * 与离线宽限 / isLocallyAllowed 无关，仅用于界面专用文案，不做秒级失效。
+     */
+    var licenseRevoked: Boolean
+        get() = sp.getBoolean(KEY_LICENSE_REVOKED, false)
+        set(value) = sp.edit().putBoolean(KEY_LICENSE_REVOKED, value).apply()
+
     /** 离线宽限期截止时间（毫秒），到期后必须联网重新验证。 */
     var offlineGraceUntil: Long
         get() = sp.getLong(KEY_OFFLINE_GRACE_UNTIL, 0L)
@@ -466,6 +476,7 @@ class Prefs(context: Context) {
             .remove(KEY_LAST_SERVER_TIME)
             .remove(KEY_LAST_SYNC_WALL)
             .remove(KEY_LICENSE_SOURCE)
+            .remove(KEY_LICENSE_REVOKED)
             .remove(KEY_OFFLINE_GRACE_UNTIL)
             .remove(KEY_LICENSE_EXPIRE)
             .remove(KEY_LICENSE)
@@ -531,6 +542,7 @@ class Prefs(context: Context) {
         private const val KEY_LAST_SYNC_WALL = "last_sync_wall_time"
         private const val KEY_CACHED_LICENSE = "cached_license_json"
         private const val KEY_LICENSE_SOURCE = "license_source"
+        private const val KEY_LICENSE_REVOKED = "license_revoked"
         private const val KEY_OFFLINE_GRACE_UNTIL = "offline_grace_until"
         private const val KEY_OFFLINE_GRACE_HOURS = "offline_grace_hours"
         private const val KEY_PENDING_ORDER = "pending_order_no"

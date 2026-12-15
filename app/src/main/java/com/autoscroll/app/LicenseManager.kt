@@ -105,6 +105,7 @@ class LicenseManager(private val prefs: Prefs) {
 
     /** 未发起请求时显示的本地状态说明。 */
     fun statusDetail(): String {
+        if (prefs.licenseRevoked) return REVOKED_DETAIL
         if (!ApiClient.isConfigured()) return "授权服务暂不可用，本版不提供应用内购买，请使用激活码"
         if (prefs.deviceToken.isEmpty()) return "服务已连接但尚未完成设备注册，请重启应用重试"
         val license = cachedLicense() ?: return "尚未获取到授权信息，请兑换激活码"
@@ -312,6 +313,12 @@ class LicenseManager(private val prefs: Prefs) {
 
     /** 保存服务端授权快照，并计算不超过到期时间的离线宽限期。 */
     private fun applyServerLicense(license: ServerLicense, source: String) {
+        // 需求 C：必须在 saveLicenseSnapshot() 覆盖旧快照之前读取，用于保守判定「已退款失效」。
+        val previous = cachedLicense()
+        when {
+            license.valid -> prefs.licenseRevoked = false
+            source == SOURCE_ACTIVATION && previous?.valid == true -> prefs.licenseRevoked = true
+        }
         val json = JSONObject()
             .put("valid", license.valid)
             .put("type", license.type)
@@ -428,6 +435,8 @@ class LicenseManager(private val prefs: Prefs) {
         private const val SALT = "autoscroll-offline-v1-9f3c2a7b"
         private const val SOURCE_ACTIVATION = "activate"
         private const val SOURCE_PAYMENT = "pay"
+        /** 换码后旧授权被撤销时的专用提示，界面与 statusDetail 共用同一口径。 */
+        const val REVOKED_DETAIL = "此激活码已退款失效，请联系代理商获取新激活码后重新兑换"
         private const val HOUR_MS = 60L * 60L * 1000L
         private const val MAX_LICENSE_MS = 3650L * 24L * 60L * 60L
         private val DAYS = mapOf("W" to 7, "M" to 30, "Y" to 365)

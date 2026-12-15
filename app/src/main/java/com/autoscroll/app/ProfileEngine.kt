@@ -280,7 +280,12 @@ class ProfileEngine(
 
     private fun execute(action: TimedAction) {
         val marker = ActionModels.decodeMarkers(prefs.markersJson)
-            .firstOrNull { it.name == action.markerName } ?: return
+            .firstOrNull { it.name == action.markerName }
+        if (marker == null) {
+            // 找不到点不静默失败：写进首屏「最近一次自动滑动的原因」提示重新取点。
+            prefs.lastScrollReason = "汽水音乐：找不到标记点「${action.markerName}」，请重新取点"
+            return
+        }
         when (action.type) {
             ActionModels.ACTION_CLICK -> sink.tap(marker.x.toFloat(), marker.y.toFloat())
             ActionModels.ACTION_SWIPE_UP ->

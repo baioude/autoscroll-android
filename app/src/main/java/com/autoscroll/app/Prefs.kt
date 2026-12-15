@@ -418,6 +418,15 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_TIMED_ACTIONS_JSON, "") ?: ""
         set(value) = sp.edit().putString(KEY_TIMED_ACTIONS_JSON, value).apply()
 
+    /**
+     * 全局悬浮「屏幕取点网格」是否正在显示。悬浮窗与 Activity / 无障碍服务共用
+     * applicationContext 的同一份 SharedPreferences，因此图像识别链路可直接读到该门禁：
+     * 设点模式下不截屏，避免全屏网格被合成进识别帧污染 ZNCC / 暗背景门控。
+     */
+    var pickModeActive: Boolean
+        get() = sp.getBoolean(KEY_PICK_MODE_ACTIVE, false)
+        set(value) = sp.edit().putBoolean(KEY_PICK_MODE_ACTIVE, value).apply()
+
     /** 最近一次命中的固定 App 名称，供首屏显示当前生效项。 */
     var lastActiveProfile: String
         get() = sp.getString(KEY_LAST_ACTIVE_PROFILE, "") ?: ""
@@ -571,6 +580,7 @@ class Prefs(context: Context) {
         private const val KEY_EXCLUSIVE_MODE_INITIALIZED = "exclusive_mode_initialized"
         private const val KEY_MARKERS_JSON = "markers_json"
         private const val KEY_TIMED_ACTIONS_JSON = "timed_actions_json"
+        private const val KEY_PICK_MODE_ACTIVE = "pick_mode_active"
         private const val KEY_LAST_ACTIVE_PROFILE = "last_active_profile"
         private const val KEY_CUSTOM_PACKAGES = "custom_packages"
         private const val KEY_TARGET_ENABLED = "target_enabled"

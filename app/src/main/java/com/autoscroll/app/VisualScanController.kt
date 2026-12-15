@@ -183,6 +183,12 @@ class VisualScanController(
 
     /** 界面「立即识别一次」：延迟执行，给用户时间切回短剧画面；结果写入诊断卡。 */
     fun requestOnce(delayMillis: Long = ONCE_DELAY_MS): Boolean {
+        // 全局取点网格显示时不发起截屏，避免全屏网格污染识别帧与 ⑥ 行诊断。
+        if (prefs.pickModeActive) {
+            prefs.lastVisualStatus = "屏幕取点网格显示中，暂不截屏"
+            prefs.lastVisualAtMillis = System.currentTimeMillis()
+            return false
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             prefs.lastVisualStatus = "系统版本低于 Android 11，不支持截屏"
             prefs.lastVisualAtMillis = System.currentTimeMillis()
@@ -201,6 +207,8 @@ class VisualScanController(
         // 授权到期是时间推导出来的（不抛事件），每帧复核一次，避免循环空转截屏。
         // 不改变下面 screenOn / masterEnabled / 冷却等既有条件。
         if (!scanAllowed()) return false
+        // 设点模式下不取帧：网格会被合成进截屏，污染 ZNCC / ctxGateT 暗背景门控。
+        if (prefs.pickModeActive) return false
         if (!isSupported || !enabled || !screenOn) return false
         if (!prefs.visualDetectEnabled || !prefs.masterEnabled || prefs.paused) return false
         val dramaOn = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||

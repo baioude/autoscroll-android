@@ -116,7 +116,7 @@ class MarkerPickerDialog(
                 canvas.drawLine(0f, gy, w, gy, gridPaint)
             }
             canvas.drawText("屏幕取点：点一下要操作的位置", 24f, 70f, hintPaint)
-            canvas.drawText("网格每格 10%，坐标按屏幕百分比记录；已有点：${points.size} 个", 24f, 120f, textPaint)
+            canvas.drawText("网格每格 10%，坐标按屏幕绝对像素记录；已有点：${points.size} 个", 24f, 120f, textPaint)
             canvas.drawText("点完后输入名称保存，返回即可添加动作", 24f, 168f, textPaint)
             for (p in points) {
                 canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), 14f, dotPaint)

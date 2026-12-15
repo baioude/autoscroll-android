@@ -96,6 +96,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ApiClient.init(this)
         prefs = Prefs(this)
+        // 进程重启后不会残留悬浮网格；仅在网格确实未显示时清掉可能残留的设点门禁。
+        if (!GridOverlayController.isShowing()) prefs.pickModeActive = false
+        // 悬浮网格保存点位后立刻重建卡片，返回界面时还有 onResume 的 render() 兜底。
+        GridOverlayController.onMarkersChanged = { render() }
         licenseManager = LicenseManager(prefs)
         val device = DeviceId.resolve(this, prefs)
         deviceId = device.id
@@ -152,6 +156,7 @@ class MainActivity : Activity() {
         verifyRunnable?.let { handler.removeCallbacks(it) }
         orderPollRunnable?.let { handler.removeCallbacks(it) }
         dismissQrDialog()
+        GridOverlayController.onMarkersChanged = null
         pendingSaveBitmap = null
         pendingSaveOrderNo = ""
         super.onDestroy()
@@ -513,7 +518,13 @@ class MainActivity : Activity() {
         val scanButton = Button(this).apply { text = "立即识别一次（当前屏幕自检）" }
         scanButton.setOnClickListener {
             val ok = AutoScrollAccessibilityService.requestVisualScan()
-            toast(if (ok) "已发起一次截屏识别，看下方「实时识别」第 ⑥ 行的相似度" else "无障碍服务未连接，请先开启服务")
+            toast(
+                when {
+                    ok -> "已发起一次截屏识别，看下方「实时识别」第 ⑥ 行的相似度"
+                    prefs.pickModeActive -> "屏幕取点网格显示中，暂不截屏；退出网格后可识别"
+                    else -> "无障碍服务未连接，请先开启服务"
+                }
+            )
         }
         card.addView(scanButton, matchWrap())
 

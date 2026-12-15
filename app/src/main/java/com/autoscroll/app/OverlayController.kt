@@ -76,6 +76,12 @@ object OverlayController {
      */
     fun show(context: Context) {
         val appContext = context.applicationContext
+        // 与需求 B 一致：任何时刻最多一个悬浮窗；要显示蓝色面板就先收起取点网格
+        // （hide 内部会经 showIfPermitted 把面板恢复出来，不破坏需求 A 的汽水组门禁）。
+        if (GridOverlayController.isShowing()) {
+            GridOverlayController.hide(appContext)
+            return
+        }
         prefs = Prefs(appContext)
 
         if (!Settings.canDrawOverlays(appContext)) {
@@ -111,6 +117,11 @@ object OverlayController {
             text = "收起"
             textSize = 12f
         }
+        // 需求 B：唤起 / 收起全局悬浮「屏幕取点网格」，不跳回 App。
+        val pick = Button(appContext).apply {
+            text = "＋ 屏幕取点"
+            textSize = 12f
+        }
         val row = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -130,6 +141,7 @@ object OverlayController {
         panel.addView(title, fullWidth())
         panel.addView(loop, fullWidth())
         panel.addView(row, fullWidth())
+        panel.addView(pick, fullWidth())
         panel.addView(status, fullWidth())
 
         var initialX = 0
@@ -188,6 +200,7 @@ object OverlayController {
             updatePanel()
         }
         collapse.setOnClickListener { hide(appContext) }
+        pick.setOnClickListener { GridOverlayController.toggle(appContext) }
 
         try {
             wm.addView(panel, params)
@@ -214,6 +227,8 @@ object OverlayController {
         // 模式互斥：切到短剧组后汽水组已关，服务重连 / 悬浮窗授权页返回时
         // 不得把汽水面板重新挂出来，避免两套悬浮窗同时存在。
         if (!Prefs(appContext).isProfileEnabled(AppProfiles.KEY_QISHUI)) return
+        // 取点网格显示中也不得把面板挂到它上面；退出网格时由 hide() 自行恢复。
+        if (GridOverlayController.isShowing()) return
         show(context)
     }
 
@@ -267,8 +282,9 @@ object OverlayController {
         val fg = p.foregroundPackage.ifEmpty { "-" }
         val configured = p.isProfileEnabled(AppProfiles.KEY_QISHUI) && p.timedActionsJson.isNotBlank()
         val hint = if (configured) "" else "\n请先在自动滑动助手里配置汽水音乐动作序列"
+        val markerCount = ActionModels.decodeMarkers(p.markersJson).size
         view.text = "循环：${if (running) "运行中" else "已停止"} ｜ " +
-            "暂停：${if (p.paused) "是" else "否"} ｜ 前台：$fg$hint"
+            "暂停：${if (p.paused) "是" else "否"} ｜ 前台：$fg ｜ 已保存标记点：$markerCount 个$hint"
     }
 
     private fun currentPrefs(): Prefs? = prefs

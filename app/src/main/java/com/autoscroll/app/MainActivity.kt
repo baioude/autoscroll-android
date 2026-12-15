@@ -250,12 +250,12 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "本版只做四件事，不需要配置关键词、模式或目标 App：红果免费短剧 / 红果免费漫剧出现「上滑继续观看短剧」提示条时（本版改为看图片、不再读文字）自动上滑；抖音视频进度条结束后上滑；汽水音乐按你标记的点和动作序列循环执行。"
+            text = "本版只做三件事，不需要配置关键词、模式或目标 App：红果免费短剧 / 红果免费漫剧出现「上滑继续观看短剧」提示条时（本版改为看图片、不再读文字）自动上滑；汽水音乐按你标记的点和动作序列循环执行；抖音功能待开发，敬请期待。"
             textSize = 13f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "四个 App 下方各有「开启」大按钮，默认已开启；权限按钮就在首屏。第一次使用先点「打开无障碍设置」。本版已不再用包名做拦截，也不再靠读文字判定短剧提示：系统周期性截屏，与你提供的提示条做图像特征匹配，命中就滑。若没生效，看「实时识别」卡第 ⑥ 行的相似度；必要时开启「兼容模式」或「定时兜底」。"
+            text = "已开放的功能下方各有「开启」大按钮，默认已开启（抖音为「待开发，敬请期待」，没有开关）；权限按钮就在首屏。第一次使用先点「打开无障碍设置」。本版已不再用包名做拦截，也不再靠读文字判定短剧提示：系统周期性截屏，与你提供的提示条做图像特征匹配，命中就滑。若没生效，看「实时识别」卡第 ⑥ 行的相似度；必要时开启「兼容模式」或「定时兜底」。"
             textSize = 12f
         }, matchWrap())
 
@@ -285,6 +285,22 @@ class MainActivity : Activity() {
         for (profile in AppProfiles.ALL) {
             val card = card()
             card.addView(sectionLabel(profile.name))
+            // 待开发的功能只做占位展示：不给可点的开关，也不挂包名校准 / 阈值行，
+            // 避免「显示敬请期待、后台却仍在自动滑动」的自相矛盾形态。
+            if (profile.comingSoon) {
+                card.addView(TextView(this).apply {
+                    text = profile.hint
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    setTextColor(resources.getColor(R.color.text_primary, theme))
+                }, matchWrap())
+                card.addView(TextView(this).apply {
+                    text = "该 App 的自动滑动功能正在开发中，暂不提供开启开关与阈值设置。"
+                    textSize = 11f
+                }, matchWrap())
+                renderTarget.addView(card, matchWrap())
+                continue
+            }
             card.addView(TextView(this).apply {
                 text = profile.hint
                 textSize = 13f
@@ -791,7 +807,7 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 万一商店渠道包名不同，可在这里校准四个固定 App 的包名。 */
+    /** 万一商店渠道包名不同，可在这里校准已开放的固定 App 的包名（待开发的功能不显示）。 */
     private fun addProfilePackageCard() {
         val card = card()
         card.addView(sectionLabel("固定 App 包名校准"))
@@ -800,6 +816,7 @@ class MainActivity : Activity() {
             textSize = 11f
         }, matchWrap())
         for (p in AppProfiles.ALL) {
+            if (p.comingSoon) continue
             card.addView(TextView(this).apply { text = p.name; textSize = 12f }, matchWrap())
             val input = EditText(this).apply {
                 setText(prefs.getProfilePackage(p.key))

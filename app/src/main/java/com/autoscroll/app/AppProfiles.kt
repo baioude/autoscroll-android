@@ -25,7 +25,9 @@ object AppProfiles {
         val name: String,
         val mode: String,
         val defaultPackage: String,
-        val hint: String
+        val hint: String,
+        /** 该功能尚未开发：首屏只展示「待开发，敬请期待」，且不启用任何自动滑动逻辑。 */
+        val comingSoon: Boolean = false
     )
 
     val ALL: List<Profile> = listOf(
@@ -39,7 +41,7 @@ object AppProfiles {
         ),
         Profile(
             KEY_DOUYIN, "抖音", MODE_DOUYIN_PROGRESS, "com.ss.android.ugc.aweme",
-            "视频进度条到底时自动向上滑动；读不到进度条则不滑，不做其它兜底"
+            "待开发，敬请期待", comingSoon = true
         ),
         Profile(
             KEY_QISHUI, "汽水音乐", MODE_TIMED_ACTIONS, "com.luna.music",
@@ -48,6 +50,10 @@ object AppProfiles {
     )
 
     fun byKey(key: String): Profile? = ALL.firstOrNull { it.key == key }
+
+    /** 是否属于「待开发，敬请期待」的功能；UI 与执行链路共用同一口径。 */
+    fun isComingSoon(key: String): Boolean =
+        ALL.firstOrNull { it.key == key }?.comingSoon ?: false
 
     fun defaultPackage(key: String): String =
         ALL.firstOrNull { it.key == key }?.defaultPackage ?: ""

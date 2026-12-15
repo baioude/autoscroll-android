@@ -108,7 +108,10 @@ class ProfileEngine(
 
         val dramaEnabled = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||
             prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_COMIC)
-        val douyinEnabled = prefs.isProfileEnabled(AppProfiles.KEY_DOUYIN)
+        // 抖音标注为「待开发，敬请期待」：即使历史版本曾开启过，也不再执行进度条判定，
+        // 与首屏占位展示保持一致。功能开发完成时去掉 AppProfiles 里的 comingSoon 即可恢复。
+        val douyinEnabled = !AppProfiles.isComingSoon(AppProfiles.KEY_DOUYIN) &&
+            prefs.isProfileEnabled(AppProfiles.KEY_DOUYIN)
 
         judgeParts.clear()
         // 1.6.0-test：短剧 / 漫剧改为「看提示条图像」，不再以下半区文字为主判定。
@@ -130,7 +133,10 @@ class ProfileEngine(
             handleProgress(roots)
         } else {
             progressLatched = false
-            judgeParts.add("抖音：已关闭")
+            judgeParts.add(
+                if (AppProfiles.isComingSoon(AppProfiles.KEY_DOUYIN)) "抖音：待开发，敬请期待"
+                else "抖音：已关闭"
+            )
         }
         // 合并写入，只在内容变化时落盘（无障碍事件很频繁）。
         val joined = judgeParts.joinToString(" ｜ ")

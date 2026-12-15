@@ -209,7 +209,11 @@ object OverlayController {
 
     /** 服务内调用：无权限时静默跳过，绝不从 Service 启动系统设置页。 */
     fun showIfPermitted(context: Context) {
-        if (!Settings.canDrawOverlays(context.applicationContext)) return
+        val appContext = context.applicationContext
+        if (!Settings.canDrawOverlays(appContext)) return
+        // 模式互斥：切到短剧组后汽水组已关，服务重连 / 悬浮窗授权页返回时
+        // 不得把汽水面板重新挂出来，避免两套悬浮窗同时存在。
+        if (!Prefs(appContext).isProfileEnabled(AppProfiles.KEY_QISHUI)) return
         show(context)
     }
 

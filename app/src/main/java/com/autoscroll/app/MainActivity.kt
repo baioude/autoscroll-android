@@ -120,6 +120,7 @@ class MainActivity : Activity() {
         requestNotificationPermissionIfNeeded()
         lastKnownLicensed = licenseManager.isLicensed
         AutoScrollAccessibilityService.onLicenseChanged(lastKnownLicensed)
+        ensureExclusiveModeInitialized()
         render()
         startRefresh()
         if (!ServerConfig.FREE_TEST_BUILD) {
@@ -278,10 +279,55 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
+    /**
+     * 老用户升级一次性收敛：装上新版后默认只开短剧组（红果免费短剧 + 红果免费漫剧）。
+     * 若检测到用户已显式切到汽水（汽水开、短剧组全关），视为已初始化，不改动任何开关。
+     * 抖音保持原值不变，comingSoon=true 使其不生效，也不参与互斥。
+     */
+    private fun ensureExclusiveModeInitialized() {
+        if (prefs.exclusiveModeInitialized) return
+        val qishuiOn = prefs.isProfileEnabled(AppProfiles.KEY_QISHUI)
+        val dramaOn = Prefs.DRAMA_GROUP.any { prefs.isProfileEnabled(it) }
+        if (qishuiOn && !dramaOn) {
+            prefs.exclusiveModeInitialized = true
+            return
+        }
+        prefs.initializeExclusiveMode()
+        // 收敛后汽水组已关闭：显式停循环、隐藏面板；重复调用安全。
+        AutoScrollAccessibilityService.stopActionLoop()
+        OverlayController.hide(applicationContext)
+    }
+
+    /**
+     * 互斥切换后收敛运行时链路：汽水组关则停动作循环并隐藏悬浮面板；
+     * 短剧组全关则停定时兜底。识别链路靠既有 shouldScan() / dramaEnabled 门禁自然停，
+     * 不新增重复门禁。所有调用均为幂等空安全调用。
+     */
+    private fun applyExclusiveRuntimeState() {
+        if (!prefs.isProfileEnabled(AppProfiles.KEY_QISHUI)) {
+            AutoScrollAccessibilityService.stopActionLoop()
+            OverlayController.hide(applicationContext)
+        }
+        if (Prefs.DRAMA_GROUP.all { !prefs.isProfileEnabled(it) }) {
+            AutoScrollAccessibilityService.stopTimedFallback()
+        }
+    }
+
+    /** 互斥切换不静默；无障碍服务未连接时沿用原有的设置页引导。 */
+    private fun showExclusiveToast(message: String) {
+        val connected = AutoScrollAccessibilityService.isServiceConnected()
+        val text = if (connected) message else "$message；请先开启「自动滑动助手」的无障碍服务"
+        Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
+        if (!connected) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
     /* ---------------- 四个固定 App 的对应功能 ---------------- */
 
     /** 四张固定 App 卡片：只暴露「启用 / 停用」与行为说明，其余一概不出现。 */
     private fun addProfileCards() {
+        // 互斥会改到别的卡片的开关，收集所有重绘闭包，点击后统一重绘，
+        // 否则会出现「按钮显示已开启、其实已被互斥关掉」。
+        val paintClosures = ArrayList<() -> Unit>()
         for (profile in AppProfiles.ALL) {
             val card = card()
             card.addView(sectionLabel(profile.name))
@@ -317,29 +363,42 @@ class MainActivity : Activity() {
                 else "○ 未开启 · 点击开启「${profile.name}」"
                 button.alpha = if (on) 1.0f else 0.55f
             }
+            paintClosures.add { paintButton() }
             paintButton()
             button.setOnClickListener {
                 val next = !prefs.isProfileEnabled(profile.key)
-                prefs.setProfileEnabled(profile.key, next)
-                if (profile.mode == AppProfiles.MODE_TIMED_ACTIONS) {
-                    if (next) AutoScrollAccessibilityService.startActionLoop()
-                    else AutoScrollAccessibilityService.stopActionLoop()
+                // 集中式互斥入口：同组一起开关，开启本组同时关闭另一组。
+                val autoClosedGroup = prefs.setProfileEnabledExclusive(profile.key, next)
+                prefs.exclusiveModeInitialized = true
+                applyExclusiveRuntimeState()
+                if (next && profile.mode == AppProfiles.MODE_TIMED_ACTIONS) {
+                    AutoScrollAccessibilityService.startActionLoop()
                 }
-                paintButton()
-                if (next) {
-                    if (!AutoScrollAccessibilityService.isServiceConnected()) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "已开启。请在本页开启「自动滑动助手」的无障碍服务，再回来使用",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    } else {
-                        Toast.makeText(this@MainActivity, "${profile.name} 已开启", Toast.LENGTH_SHORT).show()
+                when {
+                    autoClosedGroup == Prefs.EXCLUSIVE_GROUP_DRAMA -> {
+                        showExclusiveToast("汽水音乐已开启，已自动关闭短剧/漫剧")
                     }
-                } else {
-                    Toast.makeText(this@MainActivity, "${profile.name} 已停用", Toast.LENGTH_SHORT).show()
+                    autoClosedGroup == Prefs.EXCLUSIVE_GROUP_QISHUI -> {
+                        showExclusiveToast("短剧已开启，已自动关闭汽水音乐")
+                    }
+                    next -> {
+                        if (!AutoScrollAccessibilityService.isServiceConnected()) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "已开启。请在本页开启「自动滑动助手」的无障碍服务，再回来使用",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        } else {
+                            Toast.makeText(this@MainActivity, "${profile.name} 已开启", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    else -> {
+                        Toast.makeText(this@MainActivity, "${profile.name} 已停用", Toast.LENGTH_SHORT).show()
+                    }
                 }
+                // 互斥可能改了别的卡片，必须重绘全部而不是只重绘当前卡片。
+                paintClosures.forEach { paint -> paint() }
             }
             card.addView(button, matchWrap())
 

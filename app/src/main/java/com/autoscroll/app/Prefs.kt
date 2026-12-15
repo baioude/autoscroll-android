@@ -312,6 +312,69 @@ class Prefs(context: Context) {
         sp.edit().putBoolean("${KEY_PROFILE_ENABLED}_$key", value).apply()
     }
 
+    /* ---------- 模式互斥（汽水音乐 ↔ 短剧/漫剧） ---------- */
+
+    /**
+     * 模式互斥一次性收敛标记：默认 false。
+     * 老版本四个固定 App 默认全开，两套链路会同时跑；升级后首次启动由 MainActivity
+     * 收敛为「只开短剧组」，并置为 true，之后完全尊重用户的显式选择。
+     */
+    var exclusiveModeInitialized: Boolean
+        get() = sp.getBoolean(KEY_EXCLUSIVE_MODE_INITIALIZED, false)
+        set(value) = sp.edit().putBoolean(KEY_EXCLUSIVE_MODE_INITIALIZED, value).apply()
+
+    /** 返回 key 所属互斥组标识；抖音（待开发）不参与互斥，返回空串。 */
+    fun exclusiveGroupOf(key: String): String = when (key) {
+        in QISHUI_GROUP -> EXCLUSIVE_GROUP_QISHUI
+        in DRAMA_GROUP -> EXCLUSIVE_GROUP_DRAMA
+        else -> ""
+    }
+
+    /**
+     * 集中式互斥入口：把 key 所在组的全部开关一次性写入同一个事务。
+     *
+     * 规则：
+     * - 组内一起开一起关（短剧 + 漫剧算一组）；
+     * - 开启本组时同一事务把另一组全部置 false；
+     * - 关闭本组时不自动开启另一组，允许两组都关；
+     * - 不参与互斥的 key（抖音）退化为普通单键写入。
+     *
+     * @return 本次「确实」被自动关闭的互斥组标识，无自动关闭时返回空串，供界面提示。
+     */
+    fun setProfileEnabledExclusive(key: String, value: Boolean): String {
+        val group = exclusiveGroupOf(key)
+        if (group.isEmpty()) {
+            setProfileEnabled(key, value)
+            return ""
+        }
+        val ownGroup = if (group == EXCLUSIVE_GROUP_QISHUI) QISHUI_GROUP else DRAMA_GROUP
+        val otherGroup = if (group == EXCLUSIVE_GROUP_QISHUI) DRAMA_GROUP else QISHUI_GROUP
+        val otherGroupId = if (group == EXCLUSIVE_GROUP_QISHUI) {
+            EXCLUSIVE_GROUP_DRAMA
+        } else {
+            EXCLUSIVE_GROUP_QISHUI
+        }
+        val hadOtherOn = value && otherGroup.any { isProfileEnabled(it) }
+        val edit = sp.edit()
+        ownGroup.forEach { edit.putBoolean("${KEY_PROFILE_ENABLED}_$it", value) }
+        if (value) otherGroup.forEach { edit.putBoolean("${KEY_PROFILE_ENABLED}_$it", false) }
+        edit.apply()
+        return if (hadOtherOn) otherGroupId else ""
+    }
+
+    /**
+     * 升级后一次性收敛：短剧组全开、汽水组全关、标记已初始化，一次事务完成。
+     * 抖音保持原值不变（comingSoon=true，不生效、不参与互斥）。
+     */
+    fun initializeExclusiveMode() {
+        sp.edit()
+            .putBoolean("${KEY_PROFILE_ENABLED}_${AppProfiles.KEY_HONGGUO_DRAMA}", true)
+            .putBoolean("${KEY_PROFILE_ENABLED}_${AppProfiles.KEY_HONGGUO_COMIC}", true)
+            .putBoolean("${KEY_PROFILE_ENABLED}_${AppProfiles.KEY_QISHUI}", false)
+            .putBoolean(KEY_EXCLUSIVE_MODE_INITIALIZED, true)
+            .apply()
+    }
+
     /**
      * 读取某个固定 App 在某个方向上的图像识别命中阈值（千分制，400~950）。
      *
@@ -505,6 +568,7 @@ class Prefs(context: Context) {
         private const val KEY_PROFILE_PACKAGE = "profile_package"
         private const val KEY_PROFILE_ENABLED = "profile_enabled"
         private const val KEY_PROFILE_THRESHOLD = "profile_threshold"
+        private const val KEY_EXCLUSIVE_MODE_INITIALIZED = "exclusive_mode_initialized"
         private const val KEY_MARKERS_JSON = "markers_json"
         private const val KEY_TIMED_ACTIONS_JSON = "timed_actions_json"
         private const val KEY_LAST_ACTIVE_PROFILE = "last_active_profile"
@@ -516,6 +580,19 @@ class Prefs(context: Context) {
         /** 按 (App, 方向) 取阈值时使用的方向标识，也是 SharedPreferences 键后缀。 */
         const val ORIENTATION_PORTRAIT = "portrait"
         const val ORIENTATION_LANDSCAPE = "landscape"
+
+        /** 互斥组标识，供 setProfileEnabledExclusive 的返回值与界面 toast 使用。 */
+        const val EXCLUSIVE_GROUP_QISHUI = "qishui"
+        const val EXCLUSIVE_GROUP_DRAMA = "drama"
+
+        /** 汽水音乐组：只有汽水音乐一个 key。 */
+        val QISHUI_GROUP: List<String> = listOf(AppProfiles.KEY_QISHUI)
+
+        /** 短剧组：红果免费短剧 + 红果免费漫剧，一起开一起关。 */
+        val DRAMA_GROUP: List<String> = listOf(
+            AppProfiles.KEY_HONGGUO_DRAMA,
+            AppProfiles.KEY_HONGGUO_COMIC
+        )
 
         /** 方向判定的唯一口径：与 ZnccTemplateDetector.specFor 的「宽 > 高」完全一致。 */
         fun orientationOfScreen(width: Int, height: Int): String =

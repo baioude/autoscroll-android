@@ -3,12 +3,17 @@ package com.autoscroll.app
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.hardware.HardwareBuffer
 import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -111,6 +116,66 @@ class VisualScanController(
         applyThresholdFor(currentOrientation())
     }
 
+    /**
+     * 真实屏幕方向（权威）：resources.configuration.orientation 为语义权威，
+     * displayMetrics 宽高关系作为 ORIENTATION_UNDEFINED / SQUARE 时的几何兜底。
+     * 本 App 未在 Manifest 声明 screenOrientation，Service 的应用 Context 配置会随系统旋转刷新。
+     */
+    private fun isRealLandscape(): Boolean {
+        val res = service.resources
+        return when (res.configuration.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> res.displayMetrics.widthPixels > res.displayMetrics.heightPixels
+        }
+    }
+
+    /** Display.getRotation()：画面相对自然方向已旋转的角度，只用于确定纠偏角度的符号。 */
+    @Suppress("DEPRECATION")
+    private fun displayRotation(): Int = try {
+        val wm = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    } catch (e: Throwable) {
+        Surface.ROTATION_0
+    }
+
+    /**
+     * 把截屏位图纠偏到真实方向所需的角度；0f 表示无需旋转。
+     *
+     * 只在「位图宽高关系 != 真实屏幕方向」时纠偏（±90° 交换宽高），保证最小不变量：
+     * 交给 [ZnccTemplateDetector.specFor] 的位图宽高关系 == 真实屏幕方向。
+     * takeScreenshot 已返回当前方向位图的设备恒返回 0f，行为完全不变（无回归面）。
+     *
+     * 符号依据 Display.getRotation() 的官方定义：返回「画面相对自然方向已旋转的角度」。
+     * 未按当前旋转生成的 OEM 缓冲区里画面已按该角度偏转，纠偏需反向旋转：
+     * ROTATION_90（画面已 +90°）→ -90°，ROTATION_270（画面已 -90°）→ +90°。
+     * 0/180 或取不到时用 +90° 兜底：±90° 同样交换宽高，先保证不变量成立。
+     */
+    private fun alignmentDegrees(bitmapWidth: Int, bitmapHeight: Int): Float {
+        // 方形缓冲区旋转后仍是方形，无法纠正宽高关系，直接跳过以免白做一次大位图拷贝。
+        if (bitmapWidth == bitmapHeight) return 0f
+        val bitmapLandscape = bitmapWidth > bitmapHeight
+        if (bitmapLandscape == isRealLandscape()) return 0f
+        return when (displayRotation()) {
+            Surface.ROTATION_90 -> -90f
+            Surface.ROTATION_270 -> 90f
+            else -> 90f
+        }
+    }
+
+    /**
+     * 需要纠偏时返回旋转后的新 Bitmap；无需纠偏返回 null。
+     * 仅 ±90°，filter=false 使旋转成为纯像素置换，不改变标定管线的像素分布。
+     * 只在 takeScreenshot 的 executor 回调线程调用，不做主线程重活。
+     */
+    private fun alignBitmapToRealOrientation(src: Bitmap): Bitmap? {
+        val degrees = alignmentDegrees(src.width, src.height)
+        if (degrees == 0f) return null
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, false)
+        return if (rotated === src) null else rotated
+    }
+
     fun setScreenOn(on: Boolean) {
         screenOn = on
         if (!on) blackFrameStreak = 0
@@ -193,17 +258,21 @@ class VisualScanController(
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                         var hwBmp: Bitmap? = null
                         var swBmp: Bitmap? = null
+                        var alignedBmp: Bitmap? = null
                         try {
                             val buffer: HardwareBuffer = result.hardwareBuffer
                             hwBmp = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-                            swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
-                            val res = if (swBmp != null) {
-                                // 用真实位图的宽高复核方向（specFor 同一口径），避免
-                                // 旋转过渡期 displayMetrics 与实际截屏方向不一致时取错阈值。
+                            val source: Bitmap? = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            swBmp = source
+                            val res = if (source != null) {
+                                // 以真实屏幕方向为权威：位图宽高关系不符时旋到一致（仅 ±90°），
+                                // 让 specFor 在不动的前提下自然选中正确的 spec / 模板集 / ROI。
+                                alignedBmp = alignBitmapToRealOrientation(source)
+                                val frame: Bitmap = alignedBmp ?: source
                                 applyThresholdFor(
-                                    Prefs.orientationOfScreen(swBmp.width, swBmp.height)
+                                    Prefs.orientationOfScreen(frame.width, frame.height)
                                 )
-                                det.detect(swBmp)
+                                det.detect(frame)
                             } else {
                                 DetectionResult(false, 0f, 0, 0, "截屏位图转换失败")
                             }
@@ -213,6 +282,7 @@ class VisualScanController(
                         } finally {
                             hwBmp?.recycle()
                             swBmp?.recycle()
+                            alignedBmp?.recycle()
                             try {
                                 result.hardwareBuffer.close()
                             } catch (ignored: Throwable) {

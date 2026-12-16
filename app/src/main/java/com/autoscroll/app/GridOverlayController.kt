@@ -127,7 +127,7 @@ object GridOverlayController {
             { orientation -> onConfigurationChanged(orientation) }
         )
         val input = EditText(ctx).apply {
-            hint = "输入点位名称，如：点赞按钮"
+            hint = "点这里输入点位名称，如：点赞按钮"
             textSize = 12f
             setSingleLine(true)
             isFocusable = true
@@ -136,6 +136,9 @@ object GridOverlayController {
             setTextColor(0xFF222222.toInt())
             setPadding(10, 6, 10, 6)
         }
+        // 选点阶段不弹键盘（否则键盘会吞掉下半屏触摸、挡住继续取点）；
+        // 只有用户主动点输入框时才清 FLAG_NOT_FOCUSABLE 并唤起输入法。
+        input.setOnClickListener { focusNameInput() }
         val hint = TextView(ctx).apply {
             text = defaultHint()
             textSize = 11f
@@ -307,13 +310,18 @@ object GridOverlayController {
         }
     }
 
-    /** 网格上点一下：记录绝对像素，展开名称输入并唤起软键盘。 */
+    /**
+     * 网格上点一下：只记录绝对像素并更新提示，**不弹软键盘**。
+     * 选点与命名解耦：用户可连续点多个点反复微调，全屏网格不被键盘遮挡；
+     * 需要输名字时再主动点面板输入框，才走 [focusNameInput]。
+     * 提示里保留「按住此处可拖动」，避免选中后误以为面板不能再拖。
+     */
     private fun onGridPicked(x: Int, y: Int) {
         pendingX = x
         pendingY = y
-        hintText?.text = "已选位置：$x, $y（屏幕绝对像素）。输入名称后点「保存」"
+        hintText?.text =
+            "已选位置：$x, $y（屏幕绝对像素）。点上方输入框输名称，再点「保存」（按住此处可拖动）"
         gridView?.invalidate()
-        focusNameInput()
     }
 
     /**
@@ -442,7 +450,7 @@ object GridOverlayController {
     }
 
     private fun defaultHint(): String =
-        "点网格选位置 → 输入名称 → 保存；坐标为屏幕绝对像素，只管当前方向（按住此处可拖动）"
+        "点网格选位置 → 点输入框输名称 → 保存；坐标为屏幕绝对像素，只管当前方向（按住此处可拖动）"
 
     private fun fullWidth(): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
@@ -515,7 +523,7 @@ object GridOverlayController {
             }
             val pts = pointsProvider()
             canvas.drawText("网格每格 10%｜坐标：屏幕绝对像素｜已有点位 ${pts.size} 个", 24f, h - 90f, textPaint)
-            canvas.drawText("点一下位置 → 在蓝色面板输入名称 → 保存", 24f, h - 40f, hintPaint)
+            canvas.drawText("点一下位置 → 点蓝色面板输入框输名称 → 保存", 24f, h - 40f, hintPaint)
             for (p in pts) {
                 canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), 14f, dotPaint)
                 canvas.drawText(p.name, p.x.toFloat() + 20f, p.y.toFloat() - 18f, textPaint)

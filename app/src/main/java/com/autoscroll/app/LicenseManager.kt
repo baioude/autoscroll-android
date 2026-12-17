@@ -356,7 +356,8 @@ class LicenseManager(private val prefs: Prefs) {
         if (lastSync <= 0L) return false
         val now = System.currentTimeMillis()
         // 以最近一次 server_time 为基准推算当前服务端时间，本地时钟只用于计算离线经过时长。
-        val estimatedServerNow = license.serverTime + maxOf(0L, now - lastSync)
+        // serverTime / expireAt 是秒，lastSyncWallTime 与 now 是毫秒，必须先 /1000 才能相加。
+        val estimatedServerNow = license.serverTime + maxOf(0L, (now - lastSync) / 1000L)
         if (license.expireAt <= estimatedServerNow) return false
         // 宽限期是唯一允许短暂离线的窗口，超过后必须重新联网验证。
         return now <= prefs.offlineGraceUntil

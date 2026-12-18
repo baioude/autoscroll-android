@@ -62,6 +62,20 @@ class VisualScanController(
     @Volatile
     private var pendingCaptureTimeout: Runnable? = null
 
+    /**
+     * 最近一次真正完成一帧识别的单调时刻。只用于「循环在跑但长期无进展」的诊断判定，
+     * 不参与任何门禁、不写 prefs、不影响 capturing / 帧归属隔离。
+     */
+    @Volatile
+    private var lastProgressElapsed = 0L
+
+    /**
+     * 只读：循环在跑时距最近一次完成识别已过去的毫秒数（单调时钟）。
+     * 不读 lastVisualAtMillis，因此不受系统时间回拨与失败帧 applyStatus 刷新的影响。
+     */
+    fun stalledMillis(): Long =
+        if (running) SystemClock.elapsedRealtime() - lastProgressElapsed else 0L
+
     // 用单调时钟，避免用户改系统时间 / NTP 校时导致节流停摆或突发连拍。
     private var lastScanElapsed = 0L
     private var lastSwipeElapsed = 0L
@@ -150,6 +164,7 @@ class VisualScanController(
         // 避免 stop() 撤掉超时兜底又丢失回调后带着 capturing=true 重新起步。
         capturing.set(false)
         lastLoopTick = SystemClock.elapsedRealtime()
+        lastProgressElapsed = lastLoopTick
         mainHandler.postDelayed(loop, START_DELAY_MS)
         mainHandler.postDelayed(watchdog, WATCHDOG_INTERVAL_MS)
         setStatusIfChanged("识别循环已启动")
@@ -475,6 +490,7 @@ class VisualScanController(
 
     /** 单帧结果 → 诊断 + 状态机。运行在后台 Executor 线程。 */
     private fun onFrame(res: DetectionResult) {
+        lastProgressElapsed = SystemClock.elapsedRealtime()
         prefs.lastVisualScorePermille = (res.score * 1000).toInt().coerceIn(0, 1000)
         prefs.lastVisualHit = res.hit
         prefs.lastVisualAtMillis = System.currentTimeMillis()

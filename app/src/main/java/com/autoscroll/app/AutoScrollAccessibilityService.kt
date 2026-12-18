@@ -49,11 +49,36 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
      */
     private val restartScanRunnable = Runnable { startVisualScanIfAllowed() }
 
+    /**
+     * 时间驱动的自主自愈：服务存活期间每 5s 巡检一次，完全不依赖无障碍事件、
+     * onInterrupt / onServiceConnected / ACTION_SCREEN_ON 等 ROM 回调，也不依赖墙钟。
+     *
+     * 根因：识别循环 stop() 后，控制器自身 watchdog 被 removeCallbacks 且只在
+     * running==true 时续投，onInterrupt 的 1.5s 重启是一次性且可被 ACTION_SCREEN_OFF
+     * 取消，事件心跳在短剧画面无事件时静默 —— 全仓没有任何「时间驱动」的重启入口，
+     * 只有用户回 App 触发 onResume() 才能恢复。这里补上唯一缺的那个维度。
+     */
+    private val ensureScanRunnable = object : Runnable {
+        override fun run() {
+            try {
+                ensureScanIfNeeded()
+            } finally {
+                if (visualScanController != null) handler.postDelayed(this, ENSURE_INTERVAL_MS)
+            }
+        }
+    }
+
     /** 与 VisualScanController.setScreenOn 同步的本地镜像，只用于自愈路径的门禁。 */
     private var screenOn = true
 
     /** 心跳限流基准（单调时钟），短剧播放时事件密集，每 10s 最多检查一次。 */
     private var lastHeartbeatElapsed = 0L
+
+    /** 服务侧授权复核基准（单调时钟），与 MainActivity 的 30min verify / 60s resume 节流互补。 */
+    private var lastLicenseRefreshElapsed = 0L
+
+    /** 绑定授权用的稳定设备 ID，服务侧 verify 与界面用的是同一个值。 */
+    private var deviceId: String = ""
 
     /**
      * 正式版跨引擎上滑仲裁：ScrollEngine / ProfileEngine（文字回退）/ VisualScanController
@@ -78,6 +103,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         activeInstance = this
         prefs = Prefs(this)
         licenseManager = LicenseManager(prefs)
+        deviceId = DeviceId.resolve(applicationContext, prefs).id
+        // 首个保活 verify 固定在服务起来 10 分钟后，避开 MainActivity.onCreate 的 syncLicense。
+        lastLicenseRefreshElapsed = SystemClock.elapsedRealtime()
         engine = ScrollEngine(prefs, ::performSwipe, { licenseManager.isLicensed })
         // 免费版绝不把旧引擎挂到静态引用上：否则 MainActivity 的
         // onLicenseChanged 会经它启动 ticker，与专属引擎重复滑动。
@@ -139,6 +167,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         } else {
             engine.start()
         }
+        // 唯一的时间驱动自愈入口：先去重再投，服务存活期间恒定每 5s 一次。
+        handler.removeCallbacks(ensureScanRunnable)
+        handler.postDelayed(ensureScanRunnable, ENSURE_INTERVAL_MS)
     }
 
     /**
@@ -185,6 +216,61 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         if (!ServerConfig.FREE_TEST_BUILD && !licenseManager.isLicensed) return
         if (System.currentTimeMillis() - prefs.lastVisualAtMillis <= SCAN_STALL_THRESHOLD_MS) return
         startVisualScanIfAllowed()
+    }
+
+    /**
+     * 时间驱动巡检的门禁：与事件心跳互补，但既不依赖无障碍事件，也不读
+     * lastVisualAtMillis（不受系统时间回拨、手动自检与失败状态写入的影响）。
+     * 只在循环确实停摆且授权 / 息屏 / 开关门禁全满足时汇聚到
+     * startVisualScanIfAllowed()，不绕过任何授权门禁，也不放宽 shouldScan() 的 8 个条件。
+     */
+    private fun ensureScanIfNeeded() {
+        val controller = visualScanController ?: return
+        // ① 服务端权威保活：不依赖 MainActivity 生命周期与无障碍事件。
+        // isLicensed 是缓存推导的 getter，offlineGraceUntil 只在 applyServerLicense 刷新；
+        // 界面退到后台后 30min verify / 60s resume 节流都不再可靠，缓存一过期
+        // shouldScan() 每帧的首个门禁 scanAllowed() 就持续拒绝（RC2 根因）。
+        if (!ServerConfig.FREE_TEST_BUILD) requestLicenseRefresh(force = false)
+        // ② 循环确实停摆时按原门禁重启（时间驱动，不依赖 ROM 回调）。
+        if (!controller.isRunning) {
+            if (screenOn && prefs.masterEnabled && !prefs.paused &&
+                (ServerConfig.FREE_TEST_BUILD || licenseManager.isLicensed)
+            ) {
+                startVisualScanIfAllowed()
+            }
+            return
+        }
+        // ③ running==true 但长期没有任何一帧完成识别：单调时钟判定，
+        // 不读 lastVisualAtMillis（不受墙钟回拨 / 失败帧 applyStatus 刷新影响），
+        // 也不依赖无障碍事件。此时不重启、不放宽任何门禁，只做一次服务端权威复核，
+        // 让过期缓存重新由服务端刷新；若门禁是用户主动暂停/息屏，则直接跳过。
+        if (ServerConfig.FREE_TEST_BUILD) return
+        if (!screenOn || !prefs.masterEnabled || prefs.paused) return
+        if (controller.stalledMillis() <= PROGRESS_STALL_MS) return
+        // 只在「授权缓存本身已失效」时复核：其它门禁（防截屏 / 取点网格 / 冷却等）
+        // 造成的无进展不是授权问题，不做无效网络请求，也不改任何门禁语义。
+        if (licenseManager.isLicensed) return
+        requestLicenseRefresh(force = true)
+    }
+
+    /**
+     * 服务端权威的授权缓存保活：只调用既有 LicenseManager.refresh()，不新增任何放行口径。
+     * 回调刻意忽略 —— 绝不经过 MainActivity.handleLicenseState()，避免瞬时网络失败把
+     * prefs.masterEnabled 写死 false（正式版只有界面手动拨开关能复位）。
+     *
+     * 不会造成过期授权无限续期：每次都必须拿到服务端 verify 成功才会由
+     * applyServerLicense 重算 graceUntil = min(now + 宽限小时, now + (expireAt - serverTime))；
+     * 离线时缓存原样不动，isLocallyAllowed 仍用 /1000L 推算 estimatedServerNow 并
+     * 同时要求 expireAt > estimatedServerNow 且 now <= offlineGraceUntil。
+     * 也就是说只续「服务端认可的短期离线宽限」，绝不越过服务端到期时间。
+     */
+    private fun requestLicenseRefresh(force: Boolean) {
+        if (ServerConfig.FREE_TEST_BUILD) return
+        val now = SystemClock.elapsedRealtime()
+        val gap = if (force) LICENSE_STALL_REFRESH_GAP_MS else LICENSE_KEEPALIVE_INTERVAL_MS
+        if (now - lastLicenseRefreshElapsed < gap) return
+        lastLicenseRefreshElapsed = now
+        licenseManager.refresh(deviceId) { }
     }
 
     override fun onServiceConnected() {
@@ -353,6 +439,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
 
     override fun onDestroy() {
         handler.removeCallbacks(restartScanRunnable)
+        handler.removeCallbacks(ensureScanRunnable)
         engine.stop()
         profileEngine?.stopActionLoop()
         visualScanController?.shutdown()
@@ -473,6 +560,14 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         private const val INTERRUPT_RESTART_DELAY_MS = 1500L
         /** 事件心跳的检查周期，短剧播放事件密集时限流到每 10s 最多一次。 */
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
+        /** 时间驱动自愈的巡检周期：stop() 后 ≤5s + START_DELAY 1.2s 内自动恢复。 */
+        private const val ENSURE_INTERVAL_MS = 5000L
+        /** 服务侧授权保活周期；与界面 30min verify 互补，且完全不依赖界面存活。 */
+        private const val LICENSE_KEEPALIVE_INTERVAL_MS = 10L * 60L * 1000L
+        /** 判定「循环在跑但无识别结果」的停滞阈值，取 7s 上滑冷却 + 若干扫描间隔以上。 */
+        private const val PROGRESS_STALL_MS = 15_000L
+        /** 停滞时强制复核授权的最小间隔，弱网下也不频繁打服务端。 */
+        private const val LICENSE_STALL_REFRESH_GAP_MS = 30_000L
         /** 认定识别循环停滞的阈值，取 3 倍扫描间隔以上。 */
         private const val SCAN_STALL_THRESHOLD_MS = 3L * VisualScanController.SCAN_INTERVAL_MS
 

@@ -115,6 +115,19 @@ class VisualScanController(
                     mainHandler.removeCallbacks(loop)
                     mainHandler.postDelayed(loop, 0L)
                 }
+                // 最后一层兜底：stop() 撤掉本帧超时 Runnable 后，若 takeScreenshot 回调
+                // 也被 ROM 丢失，capturing 会永久为 true、running 仍为 true、lastLoopTick
+                // 每 tick 都新，外部三层自愈全部短路。用单调时钟 lastScanElapsed 判定，
+                // 超过 CAPTURE_TIMEOUT_MS 仍未复位就强制放下一帧进来（不写 lastVisualAtMillis）。
+                if (running && capturing.get() &&
+                    SystemClock.elapsedRealtime() - lastScanElapsed > CAPTURE_TIMEOUT_MS
+                ) {
+                    if (capturing.compareAndSet(true, false)) {
+                        setStatusIfChanged("截屏回调超时未返回，看门狗已复位等待下一帧")
+                        pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
+                        pendingCaptureTimeout = null
+                    }
+                }
             } finally {
                 if (running) mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
             }
@@ -131,6 +144,11 @@ class VisualScanController(
         running = true
         mainHandler.removeCallbacks(loop)
         mainHandler.removeCallbacks(watchdog)
+        pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingCaptureTimeout = null
+        // 只在 running==false 时进入，此时不应存在合法的在飞帧；无条件复位，
+        // 避免 stop() 撤掉超时兜底又丢失回调后带着 capturing=true 重新起步。
+        capturing.set(false)
         lastLoopTick = SystemClock.elapsedRealtime()
         mainHandler.postDelayed(loop, START_DELAY_MS)
         mainHandler.postDelayed(watchdog, WATCHDOG_INTERVAL_MS)
@@ -143,6 +161,9 @@ class VisualScanController(
         mainHandler.removeCallbacks(watchdog)
         pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureTimeout = null
+        // 停循环时不允许有合法的在飞帧：撤掉超时兜底后若该帧回调被 ROM 丢失，
+        // capturing 会永久为 true，重启后每帧 CAS 都失败。迟到回调由归属判断丢弃。
+        capturing.set(false)
         // 服务重启 / 息屏后不残留旧的状态机，避免下一条提示一直被 latched 挡住。
         consecutiveHits = 0
         latched = false
@@ -335,10 +356,19 @@ class VisualScanController(
         // takeScreenshot 的回调在某些 ROM 上可能永远不来回（服务被中断 / 系统截屏卡死），
         // 会让 capturing 永久为 true、running 却仍为 true、后续每帧都在上面的 CAS 直接 return。
         // 每帧独立一个兜底 Runnable，只复位自己这一帧，不与相邻帧互相误伤。
-        val captureTimeout = Runnable {
-            // 只有确实还卡在「未回调」时才复位并写状态；三条既有复位路径已处理时为 no-op。
-            if (capturing.compareAndSet(true, false)) {
-                applyStatus("截屏回调超时未返回，已复位等待下一帧", pipelineOk = false)
+        val captureTimeout = object : Runnable {
+            override fun run() {
+                // 归属判断必须先于任何复位动作：只处理仍属于当前帧的超时，
+                // 绝不能复位下一帧的 capturing / 清掉下一帧的槽位。
+                if (pendingCaptureTimeout !== this) return
+                // 只有确实还卡在「未回调」时才复位；三条既有复位路径已处理时为 no-op。
+                if (capturing.compareAndSet(true, false)) {
+                    // 只写文案，绝不写 lastVisualAtMillis，免得 ⑥ 行 vAgo 假显示「0 秒前」
+                    // 并把心跳停滞判据再压后 ≥5.4s。
+                    setStatusIfChanged("截屏回调超时未返回，已复位等待下一帧")
+                }
+                mainHandler.removeCallbacks(this)
+                if (pendingCaptureTimeout === this) pendingCaptureTimeout = null
             }
         }
         pendingCaptureTimeout = captureTimeout
@@ -351,9 +381,12 @@ class VisualScanController(
      * 运行在 takeScreenshot 的 executor 线程或主线程，Handler.removeCallbacks 均线程安全。
      */
     private fun finishCapture(captureTimeout: Runnable) {
+        // 归属判断必须先于任何复位动作：帧 A 的迟到回调不得清掉帧 B 的 capturing
+        // （否则 C 与 B 同时在飞），也不得移除 B 的超时 Runnable / 清空 B 的槽位。
+        if (pendingCaptureTimeout !== captureTimeout) return
         capturing.set(false)
         mainHandler.removeCallbacks(captureTimeout)
-        if (pendingCaptureTimeout === captureTimeout) pendingCaptureTimeout = null
+        pendingCaptureTimeout = null
     }
 
     /**
@@ -369,6 +402,15 @@ class VisualScanController(
                 executor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        // 迟到帧（超时已复位 / stop() 后 / 下一帧已在飞）不得参与判定：
+                        // 它拿的是陈旧画面，可能据此派发手势；只回收缓冲区后直接返回。
+                        if (pendingCaptureTimeout !== captureTimeout) {
+                            try {
+                                result.hardwareBuffer.close()
+                            } catch (ignored: Throwable) {
+                            }
+                            return
+                        }
                         var hwBmp: Bitmap? = null
                         var swBmp: Bitmap? = null
                         var alignedBmp: Bitmap? = null
@@ -555,7 +597,9 @@ class VisualScanController(
 
     fun shutdown() {
         stop()
-        // stop() 已清理 loop / watchdog / 当前帧超时兜底，这里再显式清一次保证幂等。
+        // stop() 已复位 capturing 并清理 loop / watchdog / 当前帧超时兜底，
+        // 这里再显式清一次保证幂等。
+        capturing.set(false)
         mainHandler.removeCallbacks(watchdog)
         pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
         pendingCaptureTimeout = null

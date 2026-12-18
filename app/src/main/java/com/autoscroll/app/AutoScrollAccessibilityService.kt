@@ -238,6 +238,12 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             ) {
                 startVisualScanIfAllowed()
             }
+            // 循环停摆且授权缓存已失效时，② 的门禁不会启动、③ 又不可达，
+            // 只剩 ① 的 10min 保活；补一次服务端权威复核（沿用 30s gap），
+            // 让下一个 5s 巡检就能按原门禁把循环拉起来。
+            if (!ServerConfig.FREE_TEST_BUILD && !licenseManager.isLicensed) {
+                requestLicenseRefresh(force = true)
+            }
             return
         }
         // ③ running==true 但长期没有任何一帧完成识别：单调时钟判定，

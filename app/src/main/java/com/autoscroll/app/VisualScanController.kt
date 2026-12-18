@@ -44,7 +44,23 @@ class VisualScanController(
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private val capturing = AtomicBoolean(false)
+    @Volatile
     private var running = false
+
+    /** 只读的循环运行态，供服务侧心跳判断是否已停摆；不提供任何绕过门禁的启动入口。 */
+    val isRunning: Boolean
+        get() = running
+
+    /**
+     * 最近一次 loop tick 的单调时刻，供自身 watchdog 判断调度链是否断掉。
+     * start() 先写入起点，避免 START_DELAY 窗口被误判为停滞。
+     */
+    @Volatile
+    private var lastLoopTick = 0L
+
+    /** 当前在飞的那一帧的超时兜底 Runnable，stop()/shutdown() 统一清理。 */
+    @Volatile
+    private var pendingCaptureTimeout: Runnable? = null
 
     // 用单调时钟，避免用户改系统时间 / NTP 校时导致节流停摆或突发连拍。
     private var lastScanElapsed = 0L
@@ -72,26 +88,67 @@ class VisualScanController(
     private val loop = object : Runnable {
         override fun run() {
             if (!running) return
-            if (shouldScan()) performScan()
-            mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+            try {
+                lastLoopTick = SystemClock.elapsedRealtime()
+                if (shouldScan()) performScan()
+            } catch (e: Throwable) {
+                // 单帧异常不能打断调度链；诊断只写文案，绝不写 lastVisualAtMillis。
+                setStatusIfChanged("识别循环单帧异常：${e.javaClass.simpleName}")
+            } finally {
+                // 无论 shouldScan / performScan 是否抛异常，都把下一条 tick 接上。
+                // running 可能在帧处理中被 stop() 改掉，此时不再投递。
+                if (running) mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+            }
         }
+    }
+
+    /**
+     * 循环自身看门狗：约每 10s 自检一次，发现调度链断掉就重投 loop。
+     * 严格去重 —— 先 removeCallbacks(loop) 再只 postDelayed 一次，绝不出现双 loop
+     * 同时调度（双 loop 会让截屏频率翻倍并破坏 7 秒冷却语义）。
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            try {
+                if (running && SystemClock.elapsedRealtime() - lastLoopTick > WATCHDOG_STALL_MS) {
+                    setStatusIfChanged("识别循环调度链停滞，看门狗已重投")
+                    mainHandler.removeCallbacks(loop)
+                    mainHandler.postDelayed(loop, 0L)
+                }
+            } finally {
+                if (running) mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+            }
+        }
+    }
+
+    /** 只在文案变化时落盘；绝不写 lastVisualAtMillis，避免污染 ⑥ 行 vAgo 语义。 */
+    private fun setStatusIfChanged(text: String) {
+        if (prefs.lastVisualStatus != text) prefs.lastVisualStatus = text
     }
 
     fun start() {
         if (running) return
         running = true
         mainHandler.removeCallbacks(loop)
+        mainHandler.removeCallbacks(watchdog)
+        lastLoopTick = SystemClock.elapsedRealtime()
         mainHandler.postDelayed(loop, START_DELAY_MS)
+        mainHandler.postDelayed(watchdog, WATCHDOG_INTERVAL_MS)
+        setStatusIfChanged("识别循环已启动")
     }
 
     fun stop() {
         running = false
         mainHandler.removeCallbacks(loop)
+        mainHandler.removeCallbacks(watchdog)
+        pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingCaptureTimeout = null
         // 服务重启 / 息屏后不残留旧的状态机，避免下一条提示一直被 latched 挡住。
         consecutiveHits = 0
         latched = false
         blackFrameStreak = 0
         lowScoreStreak = 0
+        setStatusIfChanged("识别循环已停止")
     }
 
     /** 当前方向：与 ZnccTemplateDetector.specFor 共用的「宽 > 高」口径。 */
@@ -204,20 +261,47 @@ class VisualScanController(
     }
 
     private fun shouldScan(): Boolean {
+        // 只在文案变化时写诊断，避免 1.8s 一次的高频 SharedPreferences 落盘；
+        // 绝不写 lastVisualAtMillis，⑥ 行的 vAgo 仍只代表「最近一次完成识别」。
+        // 下面 8 个分支的门禁条件本身与改动前完全一致，只新增可读文案。
         // 授权到期是时间推导出来的（不抛事件），每帧复核一次，避免循环空转截屏。
-        // 不改变下面 screenOn / masterEnabled / 冷却等既有条件。
-        if (!scanAllowed()) return false
+        if (!scanAllowed()) {
+            setStatusIfChanged("循环在跑但授权门禁拒绝")
+            return false
+        }
         // 设点模式下不取帧：网格会被合成进截屏，污染 ZNCC / ctxGateT 暗背景门控。
-        if (prefs.pickModeActive) return false
-        if (!isSupported || !enabled || !screenOn) return false
-        if (!prefs.visualDetectEnabled || !prefs.masterEnabled || prefs.paused) return false
+        if (prefs.pickModeActive) {
+            setStatusIfChanged("取点网格显示中，暂不截屏")
+            return false
+        }
+        if (!isSupported || !enabled || !screenOn) {
+            setStatusIfChanged("截屏能力/开关/息屏未就绪")
+            return false
+        }
+        if (!prefs.visualDetectEnabled || !prefs.masterEnabled || prefs.paused) {
+            setStatusIfChanged("总开关关 / 暂停 / 图像识别开关关")
+            return false
+        }
         val dramaOn = prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_DRAMA) ||
             prefs.isProfileEnabled(AppProfiles.KEY_HONGGUO_COMIC)
-        if (!dramaOn) return false
-        if (!isRealForeground(prefs.foregroundPackage)) return false
+        if (!dramaOn) {
+            setStatusIfChanged("短剧组未启用")
+            return false
+        }
+        if (!isRealForeground(prefs.foregroundPackage)) {
+            setStatusIfChanged("前台包名非真实 App")
+            return false
+        }
         // 滑动后冷却期完全跳过取帧：省电，也避免滑后立即又命中残留帧。
-        if (SystemClock.elapsedRealtime() - lastSwipeElapsed < SWIPE_COOLDOWN_MS) return false
-        return SystemClock.elapsedRealtime() - lastScanElapsed >= SCAN_INTERVAL_MS
+        if (SystemClock.elapsedRealtime() - lastSwipeElapsed < SWIPE_COOLDOWN_MS) {
+            setStatusIfChanged("滑动冷却中")
+            return false
+        }
+        if (SystemClock.elapsedRealtime() - lastScanElapsed < SCAN_INTERVAL_MS) {
+            setStatusIfChanged("扫描间隔未到")
+            return false
+        }
+        return true
     }
 
     /**
@@ -248,7 +332,28 @@ class VisualScanController(
         // 每帧按当前 (App, 方向) 重新同步界面阈值，用户改完立刻生效，无需重启服务。
         // 不使用全局 visualThresholdPermille，也不广播同一个值给两套检测器。
         applyThresholdFor(currentOrientation())
-        captureFrame(det)
+        // takeScreenshot 的回调在某些 ROM 上可能永远不来回（服务被中断 / 系统截屏卡死），
+        // 会让 capturing 永久为 true、running 却仍为 true、后续每帧都在上面的 CAS 直接 return。
+        // 每帧独立一个兜底 Runnable，只复位自己这一帧，不与相邻帧互相误伤。
+        val captureTimeout = Runnable {
+            // 只有确实还卡在「未回调」时才复位并写状态；三条既有复位路径已处理时为 no-op。
+            if (capturing.compareAndSet(true, false)) {
+                applyStatus("截屏回调超时未返回，已复位等待下一帧", pipelineOk = false)
+            }
+        }
+        pendingCaptureTimeout = captureTimeout
+        mainHandler.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS)
+        captureFrame(det, captureTimeout)
+    }
+
+    /**
+     * 截帧完成（成功 / 失败 / 发起异常）的统一复位：与 5s 超时兜底幂等。
+     * 运行在 takeScreenshot 的 executor 线程或主线程，Handler.removeCallbacks 均线程安全。
+     */
+    private fun finishCapture(captureTimeout: Runnable) {
+        capturing.set(false)
+        mainHandler.removeCallbacks(captureTimeout)
+        if (pendingCaptureTimeout === captureTimeout) pendingCaptureTimeout = null
     }
 
     /**
@@ -257,7 +362,7 @@ class VisualScanController(
      */
     @TargetApi(Build.VERSION_CODES.R)
     @SuppressLint("NewApi")
-    private fun captureFrame(det: VisualDetector) {
+    private fun captureFrame(det: VisualDetector, captureTimeout: Runnable) {
         try {
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -295,12 +400,12 @@ class VisualScanController(
                                 result.hardwareBuffer.close()
                             } catch (ignored: Throwable) {
                             }
-                            capturing.set(false)
+                            finishCapture(captureTimeout)
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        capturing.set(false)
+                        finishCapture(captureTimeout)
                         when (errorCode) {
                             ERR_SECURE_WINDOW -> {
                                 blackFrameStreak = BLACK_FRAMES_TO_DEGRADE
@@ -321,7 +426,7 @@ class VisualScanController(
                 }
             )
         } catch (e: Throwable) {
-            capturing.set(false)
+            finishCapture(captureTimeout)
             applyStatus("无法发起截屏：${e.javaClass.simpleName}", pipelineOk = false)
         }
     }
@@ -450,6 +555,10 @@ class VisualScanController(
 
     fun shutdown() {
         stop()
+        // stop() 已清理 loop / watchdog / 当前帧超时兜底，这里再显式清一次保证幂等。
+        mainHandler.removeCallbacks(watchdog)
+        pendingCaptureTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingCaptureTimeout = null
         executor.shutdownNow()
         detector?.close()
     }
@@ -458,6 +567,12 @@ class VisualScanController(
         const val SCAN_INTERVAL_MS = 1800L
         private const val START_DELAY_MS = 1200L
         const val ONCE_DELAY_MS = 3000L
+
+        /** 自身看门狗自检周期与停滞阈值；阈值取 3 倍扫描间隔以上，避开正常抖动。 */
+        private const val WATCHDOG_INTERVAL_MS = 10_000L
+        private const val WATCHDOG_STALL_MS = 3L * SCAN_INTERVAL_MS
+        /** takeScreenshot 无任何回调时的 capturing 复位超时。 */
+        private const val CAPTURE_TIMEOUT_MS = 5_000L
 
         private const val CONSECUTIVE_HITS = 2
         /** 上滑冷却的唯一真值来源；服务侧 trySwipe 的跨引擎仲裁与它对齐。 */

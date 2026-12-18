@@ -44,6 +44,18 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     private var screenReceiver: BroadcastReceiver? = null
 
     /**
+     * onInterrupt 的延迟自愈：vivo 等 ROM 中断后只回调 onInterrupt，未必再回调
+     * onServiceConnected，单向 stop() 会让识别循环永久停摆。延迟重启仍走完整授权门禁。
+     */
+    private val restartScanRunnable = Runnable { startVisualScanIfAllowed() }
+
+    /** 与 VisualScanController.setScreenOn 同步的本地镜像，只用于自愈路径的门禁。 */
+    private var screenOn = true
+
+    /** 心跳限流基准（单调时钟），短剧播放时事件密集，每 10s 最多检查一次。 */
+    private var lastHeartbeatElapsed = 0L
+
+    /**
      * 正式版跨引擎上滑仲裁：ScrollEngine / ProfileEngine（文字回退）/ VisualScanController
      * 三套来源共用同一条单调时钟时间线，避免各自 1.5s/7s 冷却互不可见造成重复上滑。
      * 只在 !FREE_TEST_BUILD 生效，且只作用于「上滑」，tap / swipeAt 不经过这里。
@@ -63,6 +75,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     override fun onCreate() {
         super.onCreate()
         markConnected(true)
+        activeInstance = this
         prefs = Prefs(this)
         licenseManager = LicenseManager(prefs)
         engine = ScrollEngine(prefs, ::performSwipe, { licenseManager.isLicensed })
@@ -128,9 +141,14 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         }
     }
 
-    /** 正式版只有已授权才启动识别循环；免费测试版 isLicensed 恒为 true。 */
+    /**
+     * 正式版只有已授权才启动识别循环；免费测试版 isLicensed 恒为 true。
+     * 新增的自愈路径（onInterrupt 延迟重启 / 事件心跳 / 主界面 onResume 兜底）全部汇聚
+     * 到这里，因此额外加一道息屏门禁，保证息屏 / 未授权时绝不硬启动；
+     * 既有 setScreenOn() / stop() 语义不变。
+     */
     private fun startVisualScanIfAllowed() {
-        if (ServerConfig.FREE_TEST_BUILD || licenseManager.isLicensed) {
+        if ((ServerConfig.FREE_TEST_BUILD || licenseManager.isLicensed) && screenOn) {
             visualScanController?.start()
         } else {
             visualScanController?.stop()
@@ -138,15 +156,35 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     }
 
     private fun onScreenState(on: Boolean) {
+        screenOn = on
         visualScanController?.setScreenOn(on)
         if (on) {
             if (ServerConfig.FREE_TEST_BUILD) profileEngine?.startActionLoop()
             startVisualScanIfAllowed()
         } else {
+            // 息屏时撤掉尚未执行的 onInterrupt 延迟自愈，避免亮屏前把循环拉起来。
+            handler.removeCallbacks(restartScanRunnable)
             profileEngine?.stopActionLoop()
             visualScanController?.stop()
         }
         if (!ServerConfig.FREE_TEST_BUILD) engine.onScreenStateChanged(on)
+    }
+
+    /**
+     * 限流心跳恢复：无障碍事件密集（notificationTimeout=100）时每 10s 最多检查一次。
+     * 只在识别循环已停摆且门禁满足时重启；事件本身停报时心跳无效，所以必须与
+     * onInterrupt 延迟自愈、控制器自身 watchdog 并用。
+     */
+    private fun maybeRecoverVisualScan() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHeartbeatElapsed < HEARTBEAT_INTERVAL_MS) return
+        lastHeartbeatElapsed = now
+        val controller = visualScanController ?: return
+        if (controller.isRunning) return
+        if (!screenOn || !prefs.masterEnabled || prefs.paused) return
+        if (!ServerConfig.FREE_TEST_BUILD && !licenseManager.isLicensed) return
+        if (System.currentTimeMillis() - prefs.lastVisualAtMillis <= SCAN_STALL_THRESHOLD_MS) return
+        startVisualScanIfAllowed()
     }
 
     override fun onServiceConnected() {
@@ -205,6 +243,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         if (!ServerConfig.FREE_TEST_BUILD) {
             engine.onAccessibilityEvent(event, snapshot.texts, snapshot.roots, observed)
         }
+        maybeRecoverVisualScan()
     }
 
     /**
@@ -305,9 +344,15 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         engine.stop()
         profileEngine?.stopActionLoop()
         visualScanController?.stop()
+        // 单向 stop() 是「每过几分钟失效」的根因：vivo 中断后不一定回调
+        // onServiceConnected。延迟 1.5s 自行拉起，且仍经 startVisualScanIfAllowed
+        // 的授权 / 息屏门禁；removeCallbacks 去重，多次中断只留一次重启。
+        handler.removeCallbacks(restartScanRunnable)
+        handler.postDelayed(restartScanRunnable, INTERRUPT_RESTART_DELAY_MS)
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(restartScanRunnable)
         engine.stop()
         profileEngine?.stopActionLoop()
         visualScanController?.shutdown()
@@ -328,6 +373,7 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         stopCallback = null
         testSwipeAction = null
         profileEngine = null
+        if (activeInstance === this) activeInstance = null
         super.onDestroy()
     }
 
@@ -422,6 +468,28 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     companion object {
         private const val GESTURE_DURATION_MS = 300L
         private const val TAP_DURATION_MS = 60L
+
+        /** onInterrupt 后延迟自愈的等待时间：给系统重建无障碍连接留出窗口。 */
+        private const val INTERRUPT_RESTART_DELAY_MS = 1500L
+        /** 事件心跳的检查周期，短剧播放事件密集时限流到每 10s 最多一次。 */
+        private const val HEARTBEAT_INTERVAL_MS = 10_000L
+        /** 认定识别循环停滞的阈值，取 3 倍扫描间隔以上。 */
+        private const val SCAN_STALL_THRESHOLD_MS = 3L * VisualScanController.SCAN_INTERVAL_MS
+
+        /** 当前存活的服务实例，仅供主界面 onResume 的兜底重启入口使用。 */
+        @Volatile
+        private var activeInstance: AutoScrollAccessibilityService? = null
+
+        /**
+         * 主界面 onResume 的兜底：不依赖 60s 同步节流，也不等待网络授权回调，
+         * 直接复用 startVisualScanIfAllowed() 的授权 / 息屏门禁重启识别循环。
+         * 服务未启动时静默忽略；绝不使用 requestOnce()（它只是单帧，不重启循环）。
+         */
+        fun ensureScanRunning() {
+            val svc = activeInstance ?: return
+            svc.handler.removeCallbacks(svc.restartScanRunnable)
+            svc.handler.post { svc.startVisualScanIfAllowed() }
+        }
 
         /** 服务是否真正连接。比读 Settings.Secure 可靠，部分 ROM 不写或改写该值。 */
         @Volatile

@@ -143,6 +143,9 @@ class MainActivity : Activity() {
         super.onResume()
         // 授权状态或无障碍开关可能在外部被修改，返回界面时重新渲染。
         render()
+        // 「回 App 又正常几分钟」的兜底：不依赖 60s 同步节流，也不等网络授权回调，
+        // 直接让服务侧按授权 / 息屏门禁重启识别循环；服务未启动时静默忽略。
+        AutoScrollAccessibilityService.ensureScanRunning()
         // 悬浮窗授权页返回后自动补一次显示，避免用户再点一次「显示悬浮按钮」。
         if (Settings.canDrawOverlays(this) && OverlayController.consumePermissionRequest()) {
             OverlayController.showIfPermitted(this)

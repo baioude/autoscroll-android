@@ -203,14 +203,16 @@ class MainActivity : Activity() {
             addTimedFallbackCard()
             addAdvancedSettingsCard()
         } else {
-            // 激活码授权版：不挂载 addPurchaseCard()，本版不提供应用内付费入口。
-            // 付费卡与支付宝/微信支付代码完整保留，供以后启用，只是不在首屏展示。
+            // 激活码授权版：兑换激活码与应用内「购买会员」两种获得授权的方式并存。
+            // 购买会员固定走支付宝 APP 支付（服务端 alipay.trade.app.pay 下单 + SDK 唤起），
+            // 微信二维码链路代码完整保留但不在本版界面提供入口。
             // 兑换卡常驻：已授权后也要能继续兑换新码叠加授权时长（服务端按 device_id
             // 以 max(当前时间, 已有最新 expire_at) 为基准叠加）；状态卡置于兑换卡上方。
             if (licenseManager.isLicensed) addLicenseStatusCard()
             // 已退款失效专用提示挂在 isLicensed 门禁之外，未授权时也一定看得到。
             addRevokedNotice()
             addActivationCard()
+            addPurchaseCard()
             // 总开关带授权门禁，替代免费测试版的 addSimpleGlobalCard()，不绕过授权。
             addGlobalCard()
             // 以下功能卡与授权方式无关，与免费测试版首屏保持一致，切版不丢功能：
@@ -248,7 +250,7 @@ class MainActivity : Activity() {
             text = if (ServerConfig.FREE_TEST_BUILD) {
                 "短视频 / 短剧 播完自动切换 · 免费测试版"
             } else {
-                "短视频 / 短剧 播完自动切换 · 激活码版（本版不提供应用内购买，请使用激活码）"
+                "短视频 / 短剧 播完自动切换 · 激活码兑换 / 支付宝购买会员"
             }
             textSize = 12f
             gravity = Gravity.CENTER
@@ -950,7 +952,7 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = "请输入服务商发放的激活码兑换授权，可继续兑换新码叠加授权时长；" +
-                "本版不提供应用内购买；旧版离线码不再由本机放行，需由服务端导入后兑换。"
+                "也可在「购买会员」卡片用支付宝付款开通；旧版离线码不再由本机放行，需由服务端导入后兑换。"
             textSize = 12f
         }, matchWrap())
 
@@ -1033,10 +1035,10 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 购买区：三个档位、支付渠道、订单状态查询。 */
+    /** 购买会员：固定支付宝 APP 支付，三个档位与订单状态查询。 */
     private fun addPurchaseCard() {
         val card = card()
-        card.addView(sectionLabel("购买授权"))
+        card.addView(sectionLabel("购买会员"))
 
         val serviceReady = ApiClient.isConfigured()
         serverStatusText = TextView(this).apply {
@@ -1048,36 +1050,21 @@ class MainActivity : Activity() {
 
         card.addView(TextView(this).apply {
             text = if (serviceReady) {
-                "选择档位与支付渠道后创建订单，用微信或支付宝扫码完成付款，付款成功自动解锁。"
+                "选择会员档位后点按钮，会唤起支付宝 App 完成付款；付款成功后由服务端确认并自动解锁会员。" +
+                    "是否到账一律以服务端为准，不以支付宝页面提示为准。"
             } else {
-                "付费入口会在服务开通、发布新版本后自动启用；无需在本机填写任何地址。"
+                "会员购买入口会在服务开通后自动启用；无需在本机填写任何地址。"
             }
             textSize = 12f
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "支付方式"
+            text = "支付方式：支付宝"
             textSize = 13f
         }, matchWrap())
 
-        val channelGroup = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val wechat = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "微信支付"
-            isChecked = true
-            isEnabled = serviceReady
-        }
-        val alipay = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = "支付宝"
-            isEnabled = serviceReady
-        }
-        channelGroup.addView(wechat)
-        channelGroup.addView(alipay)
-        card.addView(channelGroup, matchWrap())
-
         card.addView(TextView(this).apply {
-            text = "选择套餐（付款成功自动解锁）"
+            text = "选择会员套餐（付款成功自动解锁）"
             textSize = 13f
         }, matchWrap())
 
@@ -1094,15 +1081,9 @@ class MainActivity : Activity() {
         }
         card.addView(plansRow, matchWrap())
 
-        weekButton.setOnClickListener {
-            startPayment("W", channelGroup, alipay, weekButton)
-        }
-        monthButton.setOnClickListener {
-            startPayment("M", channelGroup, alipay, monthButton)
-        }
-        yearButton.setOnClickListener {
-            startPayment("Y", channelGroup, alipay, yearButton)
-        }
+        weekButton.setOnClickListener { startPayment("W", weekButton) }
+        monthButton.setOnClickListener { startPayment("M", monthButton) }
+        yearButton.setOnClickListener { startPayment("Y", yearButton) }
 
         paymentStatusText = TextView(this).apply {
             text = paymentStatusValue.ifEmpty { defaultPaymentStatus() }
@@ -1125,18 +1106,16 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 创建订单；支付宝走 APP 支付唤起，微信仍走原有二维码流程。 */
-    private fun startPayment(
-        plan: String,
-        channelGroup: RadioGroup,
-        alipay: RadioButton,
-        paymentButton: Button
-    ) {
+    /**
+     * 创建订单并唤起支付宝 APP 支付。渠道固定为 alipay；微信二维码链路
+     * （fetchAndShowQrCode / 二维码弹窗 / 存相册）代码完整保留，只是本版不提供入口。
+     */
+    private fun startPayment(plan: String, paymentButton: Button) {
         if (!ApiClient.isConfigured()) {
             Toast.makeText(this, "授权服务暂不可用，暂无法下单", Toast.LENGTH_SHORT).show()
             return
         }
-        val channel = if (channelGroup.checkedRadioButtonId == alipay.id) "alipay" else "wechat"
+        val channel = "alipay"
         paymentButton.isEnabled = false
         ApiClient.createOrderAsync(deviceId, plan, channel, object : ApiCallback<OrderResult> {
             override fun onSuccess(result: OrderResult) {
@@ -1151,6 +1130,7 @@ class MainActivity : Activity() {
                 if (channel == "alipay") {
                     startAlipayAppPay(result)
                 } else {
+                    // 保留微信二维码链路供以后启用；本版 channel 固定 alipay，不会走到这里。
                     setPaymentStatus("订单 ${result.orderNo} 已创建，请用微信扫一扫付款")
                     startOrderPolling(true)
                     fetchAndShowQrCode(channel, result)
@@ -2268,7 +2248,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.8.1-code（激活码版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.0-code（激活码版 · 支付宝购买会员 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 
@@ -2408,6 +2388,6 @@ class MainActivity : Activity() {
             "com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity"
         )
         private const val SERVICE_NOT_READY_HINT =
-            "授权服务暂不可用：本版不提供应用内购买，请使用激活码兑换；若持续失败请联系代理商。"
+            "授权服务暂不可用：请检查网络后重试，或先用激活码兑换；若持续失败请联系代理商。"
     }
 }

@@ -106,7 +106,7 @@ class LicenseManager(private val prefs: Prefs) {
     /** 未发起请求时显示的本地状态说明。 */
     fun statusDetail(): String {
         if (prefs.licenseRevoked) return REVOKED_DETAIL
-        if (!ApiClient.isConfigured()) return "授权服务暂不可用，本版不提供应用内购买，请使用激活码"
+        if (!ApiClient.isConfigured()) return "授权服务暂不可用，请检查网络或先用激活码兑换"
         if (prefs.deviceToken.isEmpty()) return "服务已连接但尚未完成设备注册，请重启应用重试"
         val license = cachedLicense() ?: return "尚未获取到授权信息，请兑换激活码"
         if (!license.valid) return "服务端记录为未授权，请兑换激活码"
@@ -136,7 +136,7 @@ class LicenseManager(private val prefs: Prefs) {
         callback: (LicenseState) -> Unit
     ) {
         if (!ApiClient.isConfigured()) {
-            callback(currentState("未开通", "授权服务暂不可用，本版不提供应用内购买，请使用激活码"))
+            callback(currentState("未开通", "授权服务暂不可用，请检查网络或先用激活码兑换"))
             return
         }
         if (prefs.deviceToken.isEmpty()) {

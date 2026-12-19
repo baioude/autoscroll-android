@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.content.Intent
@@ -196,6 +197,7 @@ class MainActivity : Activity() {
             addVisualDetectCard()
             addLiveDiagnosticCard()
             addPermissionCard()
+            addBackgroundKeepAliveCard()
             addQishuiCard()
             addSimpleGlobalCard()
             addTimedFallbackCard()
@@ -218,6 +220,7 @@ class MainActivity : Activity() {
             addTimedFallbackCard()
             addAdvancedSettingsCard()
             addPermissionCard()
+            addBackgroundKeepAliveCard()
             // 实时诊断卡常驻（含第 ⑥ 行）；图像识别卡只在已授权时展示，
             // 避免卡片文案「命中就自动向上滑动」与未授权不滑的门禁矛盾。
             addLiveDiagnosticCard()
@@ -2106,6 +2109,57 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
+    /** 厂商自启动白名单引导：国产 ROM 的进程查杀规则独立于原生电池优化。 */
+    private fun addBackgroundKeepAliveCard() {
+        val card = card()
+        card.addView(sectionLabel("后台保活设置"))
+        card.addView(TextView(this).apply {
+            text = "小米神隐模式 / 华为应用启动管理 / vivo 自启动管理等厂商规则会单独查杀后台服务，" +
+                "只关「电池优化」不够。需要你在系统里手动打开「允许自启动 / 允许关联启动」" +
+                "并「关闭电池优化」，App 无法代开；否则无障碍服务可能被系统杀掉，" +
+                "自动滑动过一阵就会失效。"
+            textSize = 12f
+        }, matchWrap())
+        val button = Button(this).apply { text = "打开自启动 / 电池优化设置" }
+        button.setOnClickListener { openBackgroundWhitelistSettings() }
+        card.addView(button, matchWrap())
+        renderTarget.addView(card, matchWrap())
+    }
+
+    /**
+     * 只把用户带到系统设置页，绝不代替用户修改任何系统设置、绝不擅自启动组件。
+     * 厂商页组件名随 ROM 版本变化，故逐个 resolveActivity 判空；某个页面存在却拒绝
+     * 外部启动时由 try/catch(Throwable) 吞掉并继续下一级兜底，最后给中文 Toast。
+     */
+    private fun openBackgroundWhitelistSettings() {
+        val candidates = ArrayList<Intent>()
+        for (page in VENDOR_AUTOSTART_PAGES) {
+            val component = ComponentName.unflattenFromString(page) ?: continue
+            candidates.add(Intent().setComponent(component))
+        }
+        candidates.add(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        )
+        candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        for (intent in candidates) {
+            try {
+                if (intent.resolveActivity(packageManager) == null) continue
+                startActivity(intent)
+                return
+            } catch (e: Throwable) {
+                // 该 ROM 页面可能存在但对外部启动不可见 / 拒绝启动，继续尝试下一级兜底。
+            }
+        }
+        try {
+            Toast.makeText(
+                this,
+                "未找到自启动 / 电池优化设置页，请到系统「设置 → 应用 → 自动滑动助手」手动允许自启动",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Throwable) {
+        }
+    }
+
     /** 底部调试信息与免责声明。 */
     private fun addFooterCard() {
         val card = card()
@@ -2276,6 +2330,15 @@ class MainActivity : Activity() {
         private const val MIN_LANDSCAPE_THRESHOLD_PERMILLE = 665
         private const val POLL_INTERVAL_MS = 3000L
         private const val POLL_MAX_MS = 5L * 60L * 1000L
+
+        /** 常见国产 ROM 的自启动管理页（pkg/cls）；仅用于跳转引导，不做任何自动设置。 */
+        private val VENDOR_AUTOSTART_PAGES = arrayOf(
+            "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
+            "com.huawei.systemmanager/com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            "com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.coloros.safecenter/com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity"
+        )
         private const val SERVICE_NOT_READY_HINT =
             "授权服务暂不可用：本版不提供应用内购买，请使用激活码兑换；若持续失败请联系代理商。"
     }

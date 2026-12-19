@@ -13,6 +13,9 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 厂商「自启动管理」白名单的资格声明：只声明权限与静态接收器，
+         接收器 no-op，不启动任何组件、不申请权限、不替用户改系统设置。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- targetSdk 33 包可见性：唤起支付宝 App 前需显式声明目标包名。
          支付宝官方 aar 的 AndroidManifest 也带同样声明，合并后不冲突。 -->
@@ -51,6 +54,16 @@
         <service
             android:name=".ForegroundController"
             android:exported="false" />
+
+        <!-- 只为让国产 ROM 的自启动管理能列出本 App 并允许手动加白名单；
+             exported=false 且只收 BOOT_COMPLETED，不接收任何第三方广播。 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

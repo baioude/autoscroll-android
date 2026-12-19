@@ -11,8 +11,8 @@ android {
         applicationId 'com.autoscroll.app'
         minSdk 24
         targetSdk 33
-        versionCode 15
-        versionName '1.8.0-code'
+        versionCode 16
+        versionName '1.8.1-code'
     }
 
     buildTypes {

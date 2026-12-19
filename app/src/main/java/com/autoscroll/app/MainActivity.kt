@@ -2109,21 +2109,89 @@ class MainActivity : Activity() {
         renderTarget.addView(card, matchWrap())
     }
 
-    /** 厂商自启动白名单引导：国产 ROM 的进程查杀规则独立于原生电池优化。 */
+    /**
+     * 后台保活与自启动。分两层讲清楚，避免用户以为「开个开关就能一直后台运行」：
+     * ① 系统层「允许自启动 / 关联启动 / 关电池优化」只能降低进程被杀概率，App 无法代开；
+     * ② 无障碍服务即使进程还在，也可能被 ROM 从系统启用列表里移除（显示为「已开启但无法运行」），
+     *    此时由 AccessibilityStateObserver 只读监听并给出一键恢复引导。
+     */
     private fun addBackgroundKeepAliveCard() {
         val card = card()
-        card.addView(sectionLabel("后台保活设置"))
+        card.addView(sectionLabel("后台保活与自启动"))
         card.addView(TextView(this).apply {
             text = "小米神隐模式 / 华为应用启动管理 / vivo 自启动管理等厂商规则会单独查杀后台服务，" +
                 "只关「电池优化」不够。需要你在系统里手动打开「允许自启动 / 允许关联启动」" +
-                "并「关闭电池优化」，App 无法代开；否则无障碍服务可能被系统杀掉，" +
-                "自动滑动过一阵就会失效。"
+                "并「关闭电池优化」；App 无法代开任何系统开关。\n" +
+                "另外，系统也可能把无障碍服务从启用列表里移除（设置里显示「已开启但无法运行」），" +
+                "这层自启动开关救不了。本 App 会只读监听该状态，被关闭时发通知提醒你一键重新开启。"
             textSize = 12f
         }, matchWrap())
+
+        val listed = AccessibilityStateObserver.isEffectivelyEnabled(this)
+        card.addView(TextView(this).apply {
+            text = if (listed) "系统无障碍授权：已启用"
+            else "系统无障碍授权：未启用或已被系统关闭（自动滑动不会运行）"
+            textSize = 12f
+        }, matchWrap())
+        card.addView(TextView(this).apply {
+            text = "最近被关闭：${formatStamp(prefs.lastAccessibilityLostAtMillis)} · " +
+                "最近开机恢复：${formatStamp(prefs.lastBootRecoveryAtMillis)}"
+            textSize = 11f
+        }, matchWrap())
+
+        val keepAliveSwitch = Switch(this).apply {
+            text = "开机后恢复后台保活（App 内开关）"
+            isChecked = prefs.keepAliveArmed
+        }
+        keepAliveSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.keepAliveArmed = checked
+            if (checked) {
+                try {
+                    ForegroundController.ensureStarted(this@MainActivity)
+                } catch (e: Throwable) {
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "已开启。这是 App 内开关，系统「允许自启动 / 关联启动」仍需你在 i管家或设置里手动打开",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        card.addView(keepAliveSwitch, matchWrap())
+
+        val accessibilityButton = Button(this).apply { text = "打开无障碍设置（服务被关闭时点这里）" }
+        accessibilityButton.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (e: Throwable) {
+                Toast.makeText(this@MainActivity, "未找到无障碍设置页，请到系统设置里手动开启", Toast.LENGTH_LONG).show()
+            }
+        }
+        card.addView(accessibilityButton, matchWrap())
+
         val button = Button(this).apply { text = "打开自启动 / 电池优化设置" }
         button.setOnClickListener { openBackgroundWhitelistSettings() }
         card.addView(button, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "各厂商路径：vivo → i管家 → 应用管理 → 权限管理 → 自启动（或「后台高耗电」）；" +
+                "小米 → 设置 → 应用设置 → 自启动管理；华为 → 设置 → 应用 → 启动管理；" +
+                "OPPO/一加 → 设置 → 权限管理 → 自启动。\n" +
+                "安装或更新后请先手动打开一次本 App，系统才会投递开机广播；" +
+                "若曾点过「强制停止」，需要再打开一次。"
+            textSize = 11f
+        }, matchWrap())
         renderTarget.addView(card, matchWrap())
+    }
+
+    private fun formatStamp(ts: Long): String {
+        if (ts <= 0L) return "尚无记录"
+        return try {
+            java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+                .format(java.util.Date(ts))
+        } catch (e: Throwable) {
+            ts.toString()
+        }
     }
 
     /**
@@ -2200,7 +2268,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.8.0-code（激活码版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底）"
+            text = "版本 1.8.1-code（激活码版 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 

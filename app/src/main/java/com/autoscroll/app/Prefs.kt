@@ -215,6 +215,31 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_LAST_GESTURE_OK, false)
         set(value) = sp.edit().putBoolean(KEY_LAST_GESTURE_OK, value).apply()
 
+    /* ---------- 后台保活 / 自启动（1.8.1-code） ---------- */
+
+    /**
+     * 用户显式开启的 App 内「开机后恢复后台保活」开关，默认关闭。
+     * false 时 BootReceiver 不启动任何组件，绝不擅自开机自启动。
+     */
+    var keepAliveArmed: Boolean
+        get() = sp.getBoolean(KEY_KEEP_ALIVE_ARMED, false)
+        set(value) = sp.edit().putBoolean(KEY_KEEP_ALIVE_ARMED, value).apply()
+
+    /** 最近一次只读检查：本 App 无障碍服务是否仍在系统启用列表里。 */
+    var lastAccessibilityListed: Boolean
+        get() = sp.getBoolean(KEY_LAST_ACCESSIBILITY_LISTED, false)
+        set(value) = sp.edit().putBoolean(KEY_LAST_ACCESSIBILITY_LISTED, value).apply()
+
+    /** 最近一次检测到无障碍服务被系统移除的时间，供界面诊断展示。 */
+    var lastAccessibilityLostAtMillis: Long
+        get() = sp.getLong(KEY_LAST_ACCESSIBILITY_LOST_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_ACCESSIBILITY_LOST_AT, value).apply()
+
+    /** 最近一次开机 / 升级轻量登记时间，供界面确认广播是否真的到达。 */
+    var lastBootRecoveryAtMillis: Long
+        get() = sp.getLong(KEY_LAST_BOOT_RECOVERY_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_BOOT_RECOVERY_AT, value).apply()
+
     /** 定时兜底：默认关闭。短剧常用自绘文字导致无障碍读不到时，用户可手动开启作为保底路径。 */
     var timedFallbackEnabled: Boolean
         get() = sp.getBoolean(KEY_TIMED_FALLBACK_ENABLED, false)
@@ -580,6 +605,10 @@ class Prefs(context: Context) {
         private const val KEY_LAST_LOWER_SAMPLE = "last_lower_sample"
         private const val KEY_LAST_JUDGE_TEXT = "last_judge_text"
         private const val KEY_LAST_GESTURE_OK = "last_gesture_ok"
+        private const val KEY_KEEP_ALIVE_ARMED = "keep_alive_armed"
+        private const val KEY_LAST_ACCESSIBILITY_LISTED = "last_accessibility_listed"
+        private const val KEY_LAST_ACCESSIBILITY_LOST_AT = "last_accessibility_lost_at"
+        private const val KEY_LAST_BOOT_RECOVERY_AT = "last_boot_recovery_at"
         private const val KEY_TIMED_FALLBACK_ENABLED = "timed_fallback_enabled"
         private const val KEY_TIMED_FALLBACK_SECONDS = "timed_fallback_seconds"
         private const val KEY_VISUAL_DETECT_ENABLED = "visual_detect_enabled"

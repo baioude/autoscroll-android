@@ -17,10 +17,21 @@ import android.os.IBinder
 class ForegroundController : Service() {
 
     private lateinit var prefs: Prefs
+    /** 只读无障碍状态监听：进程存活期间持续监听，被重建时 onCreate 会做首帧检查。 */
+    private var accessibilityStateObserver: AccessibilityStateObserver? = null
 
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        val observer = AccessibilityStateObserver(this)
+        accessibilityStateObserver = observer
+        observer.start()
+    }
+
+    override fun onDestroy() {
+        accessibilityStateObserver?.stop()
+        accessibilityStateObserver = null
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

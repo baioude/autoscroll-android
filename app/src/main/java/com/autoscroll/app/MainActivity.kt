@@ -129,6 +129,10 @@ class MainActivity : Activity() {
         AutoScrollAccessibilityService.onLicenseChanged(lastKnownLicensed)
         ensureExclusiveModeInitialized()
         render()
+        // MainActivity 实例 / 进程被回收时，支付确认页的 relay Intent 会新建实例走
+        // onCreate 而不是 onNewIntent；这里补上兜底消费，避免「确认支付」被静默丢弃。
+        // deviceId、prefs、handler 均已在 render() 之前初始化。
+        handlePaymentRelay(intent)
         startRefresh()
         if (!ServerConfig.FREE_TEST_BUILD) {
             syncLicense()
@@ -140,16 +144,21 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * 支付确认页「确认支付」的回调入口。
-     *
-     * 只把档位码交给既有 startPayment()，由它走 createOrderAsync ->
-     * startAlipayAppPay() 这一条唯一链路；这里不复制任何下单、唤起或结果判定代码。
-     * startPayment 需要一个 Button 作「下单中禁用 / 回调恢复」标记，
-     * 传一个未挂载到界面的 relay Button 即可，不影响任何页面。
-     */
+    /** Activity 仍在栈中时，支付确认页的 relay Intent 由 CLEAR_TOP + SINGLE_TOP 送到这里。 */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handlePaymentRelay(intent)
+    }
+
+    /**
+     * 统一消费支付确认页回传的档位码。
+     *
+     * onCreate（实例 / 进程被回收后新建）与 onNewIntent（原实例被带回）都必须调用，
+     * 否则点了「确认支付」只会看到首页、支付静默不触发。消费后 removeExtra +
+     * setIntent，避免旋转或再次进入时重复下单。只把档位码交给既有 startPayment()，
+     * 下单与唤起链路仍唯一；relay Button 只作「下单中禁用 / 回调恢复」标记，不挂载界面。
+     */
+    private fun handlePaymentRelay(intent: Intent) {
         val plan = intent.getStringExtra(EXTRA_PAYMENT_PLAN).orEmpty()
         if (plan.isEmpty()) return
         intent.removeExtra(EXTRA_PAYMENT_PLAN)
@@ -284,12 +293,15 @@ class MainActivity : Activity() {
     /**
      * 首屏「会员服务」入口区（支付宝开放平台审核截图第 1 张：首页截图）。
      *
-     * 紧随 addTitle() 挂载，正式版与免费测试版两个分支都可见，单独打开 App
+     * 紧随 addTitle() 挂载，仅正式版（激活码授权版）首屏可见，单独打开 App
      * 首屏即可截到完整经营内容：服务名称、服务内容、会员权益、套餐价格、
      * 支付方式与进入商品 / 服务页的醒目按钮。本卡只做展示与跳转，
      * 不改授权门禁、不创建订单、不判定支付结果。
+     * 免费功能测试版不出现付费入口，与「无需付费、无需联网」口径一致，也避免
+     * 测试版沿商品页 / 支付页路径发出网络请求或创建订单。
      */
     private fun addMemberServiceEntry() {
+        if (ServerConfig.FREE_TEST_BUILD) return
         val card = card()
         card.addView(sectionLabel("会员服务 · ${MemberPlans.SERVICE_NAME}"), matchWrap())
 
@@ -1175,6 +1187,12 @@ class MainActivity : Activity() {
      * （fetchAndShowQrCode / 二维码弹窗 / 存相册）代码完整保留，只是本版不提供入口。
      */
     private fun startPayment(plan: String, paymentButton: Button) {
+        // 与 onCreate / onResume 的 !FREE_TEST_BUILD 隔离方式一致：免费测试版
+        // 不发任何网络请求、不创建订单，任何调用来源都在这里短路。
+        if (ServerConfig.FREE_TEST_BUILD) {
+            Toast.makeText(this, "免费功能测试版不提供购买会员，无需付费", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!ApiClient.isConfigured()) {
             Toast.makeText(this, "授权服务暂不可用，暂无法下单", Toast.LENGTH_SHORT).show()
             return

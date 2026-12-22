@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.widget.LinearLayout
+import android.widget.Toast
 
 /**
  * 支付页 / 订单确认页（支付宝开放平台「APP 支付」审核截图第 3 张）。
@@ -27,7 +28,13 @@ class PaymentConfirmActivity : Activity() {
 
         val source: Intent? = intent
         val plan = MemberPlans.byCode(source?.getStringExtra(EXTRA_PLAN).orEmpty())
-            ?: MemberPlans.ALL[0]
+        if (plan == null) {
+            // 非法档位码不再静默降级到周卡：给出明确提示并关闭本页，
+            // 与 MemberPlans.byCode「找不到返回 null，调用方负责给出明确提示」一致。
+            Toast.makeText(this, "套餐信息无效，请返回商品页重新选择", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
         val amountYuan = source?.getStringExtra(EXTRA_AMOUNT_YUAN).orEmpty()
             .ifEmpty { plan.priceYuan }
         val days = source?.getIntExtra(EXTRA_DAYS, plan.days) ?: plan.days

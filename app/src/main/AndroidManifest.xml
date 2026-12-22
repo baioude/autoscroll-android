@@ -47,6 +47,17 @@
             </intent-filter>
         </activity>
 
+        <!-- 支付宝 APP 支付签约审核用的两个 App 内页面：商品 / 服务页与支付确认页。
+             仅由首页「会员服务」入口在应用内拉起，不对外暴露，exported=false。 -->
+        <activity
+            android:name=".MemberStoreActivity"
+            android:exported="false"
+            android:label="会员服务套餐" />
+        <activity
+            android:name=".PaymentConfirmActivity"
+            android:exported="false"
+            android:label="确认订单" />
+
         <service
             android:name=".AutoScrollAccessibilityService"
             android:exported="true"

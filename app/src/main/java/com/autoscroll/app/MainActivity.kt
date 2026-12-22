@@ -140,6 +140,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 支付确认页「确认支付」的回调入口。
+     *
+     * 只把档位码交给既有 startPayment()，由它走 createOrderAsync ->
+     * startAlipayAppPay() 这一条唯一链路；这里不复制任何下单、唤起或结果判定代码。
+     * startPayment 需要一个 Button 作「下单中禁用 / 回调恢复」标记，
+     * 传一个未挂载到界面的 relay Button 即可，不影响任何页面。
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val plan = intent.getStringExtra(EXTRA_PAYMENT_PLAN).orEmpty()
+        if (plan.isEmpty()) return
+        intent.removeExtra(EXTRA_PAYMENT_PLAN)
+        setIntent(intent)
+        if (MemberPlans.byCode(plan) == null) {
+            Toast.makeText(this, "套餐信息无效，请重新选择", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startPayment(plan, Button(this))
+    }
+
     override fun onResume() {
         super.onResume()
         // 授权状态或无障碍开关可能在外部被修改，返回界面时重新渲染。
@@ -190,6 +211,8 @@ class MainActivity : Activity() {
         licenseStatusText = null
         paymentStatusText = null
         addTitle()
+        // 两个分支共用的首屏会员服务入口：明确经营内容，供首页审核截图直接截到。
+        addMemberServiceEntry()
         if (ServerConfig.FREE_TEST_BUILD) {
             // 免费测试版首屏只保留四个固定 App 的对应功能，不再让用户配置关键词 / 模式 / 目标启用。
             addFreeTestCard()
@@ -256,6 +279,47 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         renderTarget.addView(subtitle, matchWrap())
+    }
+
+    /**
+     * 首屏「会员服务」入口区（支付宝开放平台审核截图第 1 张：首页截图）。
+     *
+     * 紧随 addTitle() 挂载，正式版与免费测试版两个分支都可见，单独打开 App
+     * 首屏即可截到完整经营内容：服务名称、服务内容、会员权益、套餐价格、
+     * 支付方式与进入商品 / 服务页的醒目按钮。本卡只做展示与跳转，
+     * 不改授权门禁、不创建订单、不判定支付结果。
+     */
+    private fun addMemberServiceEntry() {
+        val card = card()
+        card.addView(sectionLabel("会员服务 · ${MemberPlans.SERVICE_NAME}"), matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "经营内容：${MemberPlans.SERVICE_DESC}"
+            textSize = 13f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "会员权益：${MemberPlans.COMMON_BENEFITS}"
+            textSize = 12f
+        }, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "${MemberPlans.priceSummary()}\n支付方式：${MemberPlans.PAYMENT_METHOD}"
+            textSize = 13f
+            setTextColor(resources.getColor(R.color.text_primary, theme))
+        }, matchWrap())
+
+        val entryButton = Button(this).apply {
+            text = "查看会员套餐与价格（商品 / 服务页）"
+            textSize = 16f
+            setBackgroundColor(resources.getColor(R.color.primary, theme))
+            setTextColor(0xFFFFFFFF.toInt())
+        }
+        entryButton.setOnClickListener {
+            startActivity(Intent(this@MainActivity, MemberStoreActivity::class.java))
+        }
+        card.addView(entryButton, matchWrap())
+        renderTarget.addView(card, matchWrap())
     }
 
     /** 免费功能测试版说明卡：明确无付费、无授权、无联网，并给出测试步骤。 */
@@ -2248,7 +2312,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.9.0-code（激活码版 · 支付宝购买会员 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.1-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 
@@ -2369,6 +2433,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** 支付确认页确认后回传给本 Activity 的档位码（W / M / Y）。 */
+        const val EXTRA_PAYMENT_PLAN = "com.autoscroll.app.payment.plan"
         private const val REFRESH_INTERVAL_MS = 1000L
         private const val REQUEST_NOTIFICATION = 1001
         private const val REQUEST_SAVE_QR = 1002

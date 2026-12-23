@@ -2337,7 +2337,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.9.1-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.2-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 

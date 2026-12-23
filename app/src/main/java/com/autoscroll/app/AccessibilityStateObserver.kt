@@ -143,6 +143,12 @@ class AccessibilityStateObserver(context: Context) {
     private fun isStaleConnected(): Boolean {
         if (!AutoScrollAccessibilityService.isServiceConnected()) return false
         if (!isScreenInteractive()) return false
+        // 与既有识别循环门禁对齐（AutoScrollAccessibilityService 的
+        // `!screenOn || !prefs.masterEnabled || prefs.paused` 与授权门禁）：
+        // 总开关关闭、用户主动暂停、或授权无效时，识别循环本来就是按门禁停的，
+        // 不是「服务被杀」，不能据此误发「无障碍服务已被系统关闭」并污染取证。
+        if (!prefs.masterEnabled || prefs.paused) return false
+        if (!ServerConfig.FREE_TEST_BUILD && !LicenseManager(prefs).isLicensed) return false
         val last = prefs.lastVisualAtMillis
         if (last <= 0L) return false
         return System.currentTimeMillis() - last > STALE_SCAN_GAP_MS

@@ -240,6 +240,16 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LAST_BOOT_RECOVERY_AT, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_BOOT_RECOVERY_AT, value).apply()
 
+    /** 最近一次只读检查时间，用于区分「监听还活着」与「进程/前台服务已被杀」。 */
+    var lastAccessibilityCheckAtMillis: Long
+        get() = sp.getLong(KEY_LAST_ACCESSIBILITY_CHECK_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_ACCESSIBILITY_CHECK_AT, value).apply()
+
+    /** 最近一次收到开机/升级广播但因 keepAliveArmed=false 未动作的时间；门禁语义不变。 */
+    var lastBootSkippedAtMillis: Long
+        get() = sp.getLong(KEY_LAST_BOOT_SKIPPED_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_BOOT_SKIPPED_AT, value).apply()
+
     /** 定时兜底：默认关闭。短剧常用自绘文字导致无障碍读不到时，用户可手动开启作为保底路径。 */
     var timedFallbackEnabled: Boolean
         get() = sp.getBoolean(KEY_TIMED_FALLBACK_ENABLED, false)
@@ -609,6 +619,8 @@ class Prefs(context: Context) {
         private const val KEY_LAST_ACCESSIBILITY_LISTED = "last_accessibility_listed"
         private const val KEY_LAST_ACCESSIBILITY_LOST_AT = "last_accessibility_lost_at"
         private const val KEY_LAST_BOOT_RECOVERY_AT = "last_boot_recovery_at"
+        private const val KEY_LAST_ACCESSIBILITY_CHECK_AT = "last_accessibility_check_at"
+        private const val KEY_LAST_BOOT_SKIPPED_AT = "last_boot_skipped_at"
         private const val KEY_TIMED_FALLBACK_ENABLED = "timed_fallback_enabled"
         private const val KEY_TIMED_FALLBACK_SECONDS = "timed_fallback_seconds"
         private const val KEY_VISUAL_DETECT_ENABLED = "visual_detect_enabled"

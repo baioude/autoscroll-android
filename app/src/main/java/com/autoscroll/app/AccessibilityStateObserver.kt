@@ -12,6 +12,7 @@ import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
@@ -107,18 +108,50 @@ class AccessibilityStateObserver(context: Context) {
 
     /** 立即做一次只读检查；开机广播与前台服务启动都会调用。 */
     fun checkNow() {
-        val listed = isEffectivelyEnabled(appContext)
-        if (listed == lastListed) return
-        lastListed = listed
-        prefs.lastAccessibilityListed = listed
-        if (listed) {
-            cancelAlert()
-            // 开关恢复后立刻汇聚到既有的授权 / 息屏门禁入口，不绕过任何门禁。
-            AutoScrollAccessibilityService.ensureScanRunning()
-        } else {
-            prefs.lastAccessibilityLostAtMillis = System.currentTimeMillis()
-            showAlert()
+        // isEffectivelyEnabled() 是界面与监听共用的保守 OR 口径（避免 ROM 不写设置项时误报）。
+        // 监听侧再叠加一次活性校验，专门识别「服务标记说还连着、识别循环其实已停摆」的时序。
+        val healthy = isEffectivelyEnabled(appContext) && !isStaleConnected()
+        val changed = healthy != lastListed
+        lastListed = healthy
+        // 每次检查都落诊断（原来在结论未变的早退分支里不写，取证看不到监听是否还活着）。
+        prefs.lastAccessibilityListed = healthy
+        prefs.lastAccessibilityCheckAtMillis = System.currentTimeMillis()
+        if (!healthy) {
+            if (changed || prefs.lastAccessibilityLostAtMillis == 0L) {
+                prefs.lastAccessibilityLostAtMillis = System.currentTimeMillis()
+                showAlert()
+            }
+            return
         }
+        cancelAlert()
+        // 开关恢复后立刻汇聚到既有的授权 / 息屏门禁入口，不绕过任何门禁。
+        // 只在结论跳变时调用，避免与 onInterrupt 的 1.5s 延迟重启互相取消。
+        if (changed) AutoScrollAccessibilityService.ensureScanRunning()
+    }
+
+    /**
+     * 「服务标记说还连着，但识别循环其实已停摆」的只读活性校验。
+     *
+     * 根因：AutoScrollAccessibilityService.connected 只在 onDestroy() 里置 false，
+     * vivo 等 ROM 中断可能只回调 onInterrupt()（不清标记、也不销毁实例），于是
+     * isEffectivelyEnabled() 的 OR 判据被残留的 true 短路，checkNow() 认为一切正常：
+     * 不发恢复通知、不记诊断、不汇聚到 ensureScanRunning()，用户既看不到引导，
+     * 识别也一直停着。这里只做只读观测：亮屏 + 有过识别记录 + 距上次识别明显超过
+     * 巡检周期才认定标记陈旧；息屏或尚无识别记录一律不判陈旧，避免误报。
+     * 不写回任何系统设置、不启动组件、不声称能静默恢复。
+     */
+    private fun isStaleConnected(): Boolean {
+        if (!AutoScrollAccessibilityService.isServiceConnected()) return false
+        if (!isScreenInteractive()) return false
+        val last = prefs.lastVisualAtMillis
+        if (last <= 0L) return false
+        return System.currentTimeMillis() - last > STALE_SCAN_GAP_MS
+    }
+
+    /** 息屏时识别循环本就被既有门禁停掉，不能据此判定服务异常。 */
+    private fun isScreenInteractive(): Boolean {
+        val manager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return manager?.isInteractive ?: true
     }
 
     /** 检测到被移除时的可点击常驻通知：只引导，不替用户改系统设置。 */
@@ -129,7 +162,11 @@ class AccessibilityStateObserver(context: Context) {
         val open = PendingIntent.getActivity(
             appContext,
             REQ_OPEN_ACCESSIBILITY,
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            // 通知由前台服务的 applicationContext 发出，不是 Activity 上下文；
+            // 缺 NEW_TASK 在部分 ROM 上点击会抛「startActivity from outside of an Activity
+            // context」，让「一键重新开启」链路不可达。补 flag 只影响跳转，不改任何设置。
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             flags
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -180,6 +217,13 @@ class AccessibilityStateObserver(context: Context) {
         private const val NOTIFICATION_ID = 1002
         private const val REQ_OPEN_ACCESSIBILITY = 4
         private const val SERVICE_CLASS_SUFFIX = "AutoScrollAccessibilityService"
+
+        /**
+         * 判定「服务标记陈旧」的只读间隔：远大于识别循环 1800ms 的巡检周期与
+         * 3×1800ms 的停摆阈值，只在明显停摆时才触发引导，不参与任何恢复计时，
+         * 也不代表对外宣称的固定恢复时间。
+         */
+        private const val STALE_SCAN_GAP_MS = 30_000L
 
         /**
          * 界面与监听共用的唯一口径。项目历史教训：部分 ROM 不写或改写

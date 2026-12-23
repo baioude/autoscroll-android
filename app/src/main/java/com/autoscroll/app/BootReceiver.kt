@@ -27,7 +27,12 @@ class BootReceiver : BroadcastReceiver() {
         val ctx = context?.applicationContext ?: return
         if (intent?.action !in ACCEPTED_ACTIONS) return
         val prefs = Prefs(ctx)
-        if (!prefs.keepAliveArmed) return
+        // 门禁语义完全不变：开关未开时不启动任何组件、不发通知、不读写网络。
+        // 只补一条诊断，让界面能区分「广播根本没到」与「广播到了但用户没开 App 内开关」。
+        if (!prefs.keepAliveArmed) {
+            prefs.lastBootSkippedAtMillis = System.currentTimeMillis()
+            return
+        }
         prefs.lastBootRecoveryAtMillis = System.currentTimeMillis()
         try {
             // 恢复常驻通知与无障碍状态监听；该服务本身有 START_STICKY 与既有门禁。

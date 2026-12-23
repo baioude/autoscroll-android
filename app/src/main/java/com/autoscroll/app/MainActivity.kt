@@ -2200,6 +2200,13 @@ class MainActivity : Activity() {
                 "最近开机恢复：${formatStamp(prefs.lastBootRecoveryAtMillis)}"
             textSize = 11f
         }, matchWrap())
+        card.addView(TextView(this).apply {
+            text = "最近只读检查：${formatStamp(prefs.lastAccessibilityCheckAtMillis)} · " +
+                "最近开机广播未动作（App 内开关未开）：${formatStamp(prefs.lastBootSkippedAtMillis)}\n" +
+                "「最近只读检查」长时间不更新，说明前台服务 / 进程已被系统回收、监听不在；" +
+                "「开机广播未动作」有值说明广播到了，只是 App 内开关没开。"
+            textSize = 11f
+        }, matchWrap())
 
         val keepAliveSwitch = Switch(this).apply {
             text = "开机后恢复后台保活（App 内开关）"

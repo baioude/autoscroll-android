@@ -568,10 +568,14 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 recordGestureResult(GESTURE_STATE_CANCELLED, gesture)
             }
         }, handler)
+        // lastGestureOk 是「派发返回值」，保持全量写不动（ProfileEngine 也写它）。
+        // 下面三项四态诊断只针对上滑：tap / swipeAt 也走 dispatchPath，不能污染归因。
         prefs.lastGestureOk = ok
-        prefs.lastGestureAtMillis = System.currentTimeMillis()
-        prefs.lastGestureState = if (ok) GESTURE_STATE_DISPATCHED else GESTURE_STATE_REJECTED
-        prefs.lastGesturePath = describeGesturePath(path)
+        if (releaseArbiterOnCancel) {
+            prefs.lastGestureAtMillis = System.currentTimeMillis()
+            prefs.lastGestureState = if (ok) GESTURE_STATE_DISPATCHED else GESTURE_STATE_REJECTED
+            prefs.lastGesturePath = describeGesturePath(path)
+        }
         if (!ok && releaseArbiterOnCancel && pendingUpSwipeGesture === gesture) {
             // 系统直接拒收，不会有回调；trySwipe 也不会写 lastUpSwipeAtMs，时间线本就空闲。
             pendingUpSwipeGesture = null
@@ -581,6 +585,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
 
     /** GestureResultCallback 的唯一落盘入口：把「排队成功」与「真正完成」区分开。 */
     private fun recordGestureResult(state: String, gesture: GestureDescription) {
+        // 只认「最近一次上滑」：tap / swipeAt 的回调与迟到的旧回调一律不落盘，
+        // 否则四态、时间与完成/取消计数都会被非上滑手势覆盖。
+        if (pendingUpSwipeGesture !== gesture) return
         prefs.lastGestureState = state
         prefs.lastGestureAtMillis = System.currentTimeMillis()
         if (state == GESTURE_STATE_COMPLETED) {

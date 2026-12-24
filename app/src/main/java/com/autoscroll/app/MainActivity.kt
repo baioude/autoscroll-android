@@ -2337,7 +2337,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.9.2-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.3-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 手势四态诊断 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 
@@ -2382,7 +2382,8 @@ class MainActivity : Activity() {
                 }
                 liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ " +
                     "手势：$gState（$gAgo）｜ 完成 ${prefs.gestureCompletedCount} / 取消 ${prefs.gestureCancelledCount} ｜ " +
-                    "轨迹 ${prefs.lastGesturePath} ｜ 派发返回值：${if (prefs.lastGestureOk) "true（仅代表排队）" else "false"}"
+                    "轨迹 ${prefs.lastGesturePath} ｜ 派发返回值：${if (prefs.lastGestureOk) "true（仅代表排队）" else "false"}" +
+                    "（此项含点击/局部滑动，仅供参考；四态·计数·轨迹只针对上滑）"
                 liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
                 val vAgo = if (prefs.lastVisualAtMillis == 0L) "尚未"
                 else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"

@@ -37,24 +37,24 @@ object MemberPlans {
             code = "W",
             name = "周卡",
             days = 7,
-            priceYuan = "0.5",
-            amountFen = 50,
+            priceYuan = "2.8",
+            amountFen = 280,
             benefits = "7 天会员有效期；含 $COMMON_BENEFITS"
         ),
         MemberPlan(
             code = "M",
             name = "月卡",
             days = 30,
-            priceYuan = "1.5",
-            amountFen = 150,
+            priceYuan = "5.8",
+            amountFen = 580,
             benefits = "30 天会员有效期；含 $COMMON_BENEFITS"
         ),
         MemberPlan(
             code = "Y",
             name = "年卡",
             days = 365,
-            priceYuan = "10",
-            amountFen = 1000,
+            priceYuan = "18.8",
+            amountFen = 1880,
             benefits = "365 天会员有效期；含 $COMMON_BENEFITS"
         )
     )
@@ -68,5 +68,5 @@ object MemberPlans {
 
     /** 价格汇总文案，首页入口与商品页共用。 */
     fun priceSummary(): String =
-        "套餐价格：周卡 7 天 0.5 元 / 月卡 30 天 1.5 元 / 年卡 365 天 10 元"
+        "套餐价格：周卡 7 天 2.8 元 / 月卡 30 天 5.8 元 / 年卡 365 天 18.8 元"
 }

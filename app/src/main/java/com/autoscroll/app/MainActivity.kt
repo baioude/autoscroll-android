@@ -1145,9 +1145,18 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         val plansRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val weekButton = Button(this).apply { text = "周卡\n0.5 元" }
-        val monthButton = Button(this).apply { text = "月卡\n1.5 元" }
-        val yearButton = Button(this).apply { text = "年卡\n10 元" }
+        // 按钮文字统一从 MemberPlans.byCode() 取 name 与 priceYuan，
+        // 不再硬编码价格，避免服务端调价后 App 展示与 /api/plans 不同步。
+        fun planButton(code: String): Button {
+            val plan = checkNotNull(MemberPlans.byCode(code)) { "会员套餐档位缺失：$code" }
+            return Button(this@MainActivity).apply {
+                text = "${plan.name}\n${plan.priceYuan} 元"
+                isEnabled = serviceReady
+            }
+        }
+        val weekButton = planButton("W")
+        val monthButton = planButton("M")
+        val yearButton = planButton("Y")
         for (button in listOf(weekButton, monthButton, yearButton)) {
             button.isEnabled = serviceReady
             plansRow.addView(
@@ -2292,10 +2301,18 @@ class MainActivity : Activity() {
         button.setOnClickListener { openBackgroundWhitelistSettings() }
         card.addView(button, matchWrap())
 
+        // 独立入口：厂商「允许高耗电 / 后台高耗电」与 AOSP「忽略电池优化」不是同一项，
+        // 不复用 openBackgroundWhitelistSettings()，避免落到错误的候选链。
+        val powerButton = Button(this).apply { text = "打开后台耗电 / 允许高耗电设置" }
+        powerButton.setOnClickListener { openPowerWhitelistSettings() }
+        card.addView(powerButton, matchWrap())
+
         card.addView(TextView(this).apply {
             text = "各厂商路径：vivo → i管家 → 应用管理 → 权限管理 → 自启动（或「后台高耗电」）；" +
                 "小米 → 设置 → 应用设置 → 自启动管理；华为 → 设置 → 应用 → 启动管理；" +
                 "OPPO/一加 → 设置 → 权限管理 → 自启动。\n" +
+                "厂商「允许高耗电 / 后台高耗电」与 AOSP「忽略电池优化」不是同一项，" +
+                "App 只能带你到对应设置页，不能代替你打开任何开关。\n" +
                 "安装或更新后请先手动打开一次本 App，系统才会投递开机广播；" +
                 "若曾点过「强制停止」，需要再打开一次。"
             textSize = 11f
@@ -2347,6 +2364,44 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 「允许高耗电 / 后台高耗电」独立入口：只把用户带到厂商耗电管理页或系统电池页。
+     * 绝不代替用户修改任何设置，不申请 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS，
+     * 也不调用 ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 直接弹框。
+     * 厂商页组件名随 ROM 版本变化且未经实机验证，故逐个 resolveActivity 判空；
+     * 某个页面存在却拒绝外部启动时由 try/catch(Throwable) 吞掉并继续下一级兜底，
+     * 最后给中文 Toast 引导手动路径。
+     */
+    private fun openPowerWhitelistSettings() {
+        val candidates = ArrayList<Intent>()
+        for (page in VENDOR_POWER_PAGES) {
+            val component = ComponentName.unflattenFromString(page) ?: continue
+            candidates.add(Intent().setComponent(component))
+        }
+        candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        candidates.add(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+        candidates.add(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        )
+        for (intent in candidates) {
+            try {
+                if (intent.resolveActivity(packageManager) == null) continue
+                startActivity(intent)
+                return
+            } catch (e: Throwable) {
+                // 该 ROM 页面可能存在但对外部启动不可见 / 拒绝启动，继续尝试下一级兜底。
+            }
+        }
+        try {
+            Toast.makeText(
+                this,
+                "未找到后台耗电设置页，请到系统设置 → 应用 → 自动滑动助手 → 电池/耗电管理手动允许高耗电",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Throwable) {
+        }
+    }
+
     /** 底部调试信息与免责声明。 */
     private fun addFooterCard() {
         val card = card()
@@ -2387,7 +2442,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.9.4-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 手势四态诊断 · 可选无障碍自动守护 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.5-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 手势四态诊断 · 可选无障碍自动守护 · 允许高耗电设置入口 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 
@@ -2541,6 +2596,20 @@ class MainActivity : Activity() {
             "com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
             "com.coloros.safecenter/com.coloros.safecenter.permission.startup.StartupAppListActivity",
             "com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity"
+        )
+        /**
+         * 常见国产 ROM 的「后台耗电 / 允许高耗电 / 耗电管理」页（pkg/cls）**候选**。
+         * 组件名随 ROM 版本变化，且**未经实机验证**：仅用于跳转引导，
+         * 由 openPowerWhitelistSettings() 逐个 resolveActivity 判空 + try/catch 兜底，
+         * 找不到就落到系统电池页 / 本 App 详情页，不做任何自动设置。
+         */
+        private val VENDOR_POWER_PAGES = arrayOf(
+            "com.miui.powerkeeper/com.miui.powerkeeper.ui.PowerHideModeActivity",
+            "com.miui.powerkeeper/com.miui.powerkeeper.ui.PowerConsumeRankActivity",
+            "com.huawei.systemmanager/com.huawei.systemmanager.power.ui.HighPowerAppActivity",
+            "com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgPowerManagerActivity",
+            "com.coloros.safecenter/com.coloros.safecenter.permission.startup.PowerAppListActivity",
+            "com.oppo.safe/com.oppo.safe.permission.startup.PowerAppListActivity"
         )
         private const val SERVICE_NOT_READY_HINT =
             "授权服务暂不可用：请检查网络后重试，或先用激活码兑换；若持续失败请联系代理商。"

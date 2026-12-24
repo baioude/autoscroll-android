@@ -74,6 +74,15 @@ class AccessibilityStateObserver(context: Context) {
     /** 连续写回失败次数（进程内计数），达到上限后暂停写回，避免与系统设置反复互相触发。 */
     private var consecutiveAutoRestoreFailures = 0
 
+    /** 是否已安排过写回后的延迟兜底检查，避免重复 postDelayed。 */
+    private var alertFallbackPosted = false
+
+    /** 延迟兜底只做一次 checkNow()，由 healthy 分支的服务实例守卫决定是否弹引导。 */
+    private val alertFallbackRunnable = Runnable {
+        alertFallbackPosted = false
+        checkNow()
+    }
+
     fun start() {
         if (registered) {
             checkNow()
@@ -136,6 +145,18 @@ class AccessibilityStateObserver(context: Context) {
             if (alertDue) showAlert()
             return
         }
+        // 可选自动守护的延迟兜底：OR 口径判 healthy（字符串已含服务名），但服务实例
+        // 确实没重绑时，不能走 cancelAlert()，改为弹一键恢复引导并落一条诊断。
+        // 未授权 / 未开开关 / 没有成功写回时此守卫完全不生效，原 healthy 路径逐字不变。
+        if (prefs.keepAliveAutoGuard && canWriteSecureSettings() &&
+            prefs.lastAutoRestoreResult == AUTO_RESTORE_RESULT_OK &&
+            System.currentTimeMillis() - prefs.lastAutoRestoreAtMillis >= AUTO_RESTORE_ALERT_GRACE_MS &&
+            !AutoScrollAccessibilityService.isServiceConnected()
+        ) {
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_REBIND_FAILED
+            showAlert()
+            return
+        }
         cancelAlert()
         // 开关恢复后立刻汇聚到既有的授权 / 息屏门禁入口，不绕过任何门禁。
         // 只在结论跳变时调用，避免与 onInterrupt 的 1.5s 延迟重启互相取消。
@@ -185,9 +206,13 @@ class AccessibilityStateObserver(context: Context) {
     /**
      * 可选自动守护的唯一入口：仅在「已授权 + 用户开启 App 内开关」时追加写回。
      *
-     * 只追加本服务的扁平名，绝不整体替换、绝不删除或改写任何已有条目；写回会再次
-     * 触发 ContentObserver，故用 lastAutoRestoreAtMillis 做 3 秒最小间隔限流，
-     * 连续失败达 3 次后暂停。任一条件不满足即返回 false 并完全降级回只读通知链路。
+     * 只追加本服务的扁平名，绝不整体替换、绝不删除或改写任何已有条目；另在
+     * ACCESSIBILITY_ENABLED 被系统归零（!= 1）时把这个 0/1 标量补写为 1，
+     * 这是 AOSP 绑定服务的前提，不改变「不删改其它服务条目」的安全语义。
+     * 列表已命中时仍检查总开关，只有两者都满足才短路返回。
+     * 写回会再次触发 ContentObserver，故用 lastAutoRestoreAtMillis 做 3 秒
+     * 最小间隔限流，连续失败达 3 次后暂停；任一条件不满足即返回 false
+     * 并完全降级回只读通知链路。
      */
     private fun tryAutoRestore(): Boolean {
         if (!prefs.keepAliveAutoGuard) {
@@ -225,8 +250,20 @@ class AccessibilityStateObserver(context: Context) {
             prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
             return false
         }
-        // 已存在就不写：沿用 isServiceListed() 的包名前缀 + 类名兼容口径。
-        if (isServiceListed(appContext) || current.contains(flat)) return true
+        // AOSP：写回服务列表后 AccessibilityManagerService 绑定服务的前提是
+        // ACCESSIBILITY_ENABLED == 1；manageServicesLocked() 会在启用服务数为 0 时
+        // 把它归零。读不到按 0 处理，交给下面的补写分支，异常会记入失败降级。
+        val accessibilityEnabled = try {
+            Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+        } catch (e: Throwable) {
+            0
+        }
+        // 沿用 isServiceListed() 的包名前缀 + 类名兼容口径判断列表是否已命中。
+        // 短路必须同时要求总开关为 1：列表命中但总开关被归零时继续走补写分支，
+        // 否则「字符串已含 flat、服务永远不回来、也没有通知引导」的死局无法打破。
+        val listedNow = isServiceListed(appContext) || current.contains(flat)
+        val needsEnable = accessibilityEnabled != 1
+        if (listedNow && !needsEnable) return true
         // 明显损坏的原值（异常长 / 含换行控制符）一律不动系统设置。
         if (current.length > MAX_SECURE_VALUE_LENGTH ||
             current.contains('\n') || current.contains('\r')
@@ -239,15 +276,28 @@ class AccessibilityStateObserver(context: Context) {
         // 限流基准在真正尝试前落盘：写回触发的 ContentObserver 会立刻再进来一次。
         prefs.lastAutoRestoreAtMillis = now
         return try {
-            val written = Settings.Secure.putString(
-                resolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                next
-            )
+            var written = true
+            // 只追加本服务扁平名，绝不替换 / 删除 / 改写任何已有条目。
+            if (!listedNow) {
+                written = Settings.Secure.putString(
+                    resolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    next
+                )
+            }
+            // ACCESSIBILITY_ENABLED 是 0/1 标量，只在被归零时补写 1，不影响服务列表语义。
+            if (written && needsEnable) {
+                written = Settings.Secure.putInt(
+                    resolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    1
+                )
+            }
             if (written) {
                 consecutiveAutoRestoreFailures = 0
                 prefs.autoRestoreCount = prefs.autoRestoreCount + 1
                 prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_OK
+                scheduleAlertFallback()
                 true
             } else {
                 consecutiveAutoRestoreFailures++
@@ -259,6 +309,18 @@ class AccessibilityStateObserver(context: Context) {
             prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
             false
         }
+    }
+
+    /**
+     * 写回成功后显式安排一次延迟兜底检查。
+     * 只靠 showAlert() 里的跳过窗口不会「10 秒后自动弹通知」：写回触发的
+     * ContentObserver 会因 OR 口径判 healthy 而走 cancelAlert()。这里用已有 handler
+     * 投一次 checkNow()，由 checkNow() 的服务实例守卫决定是否需要弹引导。
+     */
+    private fun scheduleAlertFallback() {
+        if (alertFallbackPosted) return
+        alertFallbackPosted = true
+        handler.postDelayed(alertFallbackRunnable, AUTO_RESTORE_ALERT_GRACE_MS)
     }
 
     /** 检测到被移除时的可点击常驻通知：只引导，不替用户改系统设置。 */
@@ -352,6 +414,8 @@ class AccessibilityStateObserver(context: Context) {
         private const val AUTO_RESTORE_RESULT_OFF = "未开启开关"
         private const val AUTO_RESTORE_RESULT_FAILED = "写回失败"
         private const val AUTO_RESTORE_RESULT_THROTTLED = "限流跳过"
+        /** 写回成功但延迟兜底检查时服务实例仍未重绑：只作诊断，不计写回失败。 */
+        private const val AUTO_RESTORE_RESULT_REBIND_FAILED = "已写回但服务未重绑"
 
         /**
          * 界面与监听共用的唯一口径。项目历史教训：部分 ROM 不写或改写

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -88,6 +89,14 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
     @Volatile
     private var lastUpSwipeAtMs = -VisualScanController.SWIPE_COOLDOWN_MS
     private val upSwipeArbiter = Any()
+
+    /**
+     * 最近一次「上滑」手势对象，仅用于手势执行层的结果回调令牌。
+     * GestureResultCallback 是异步的，用 GestureDescription 对象身份区分「这一次」，
+     * 保证迟到的旧回调不会误清新派发占用的 7 秒仲裁时间线。
+     */
+    @Volatile
+    private var pendingUpSwipeGesture: GestureDescription? = null
 
     /** 一次事件采集到的窗口快照：已排除本 App 自身窗口。 */
     private data class WindowSnapshot(
@@ -492,6 +501,9 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
                 false
             } else {
                 // 只有真正派发成功才占用时间线；失败时不占用，允许下一帧重试。
+                // 若系统随后回调 onCancelled，dispatchPath 会释放本次占用的时间线
+                // （用 GestureDescription 令牌限定为最近一次上滑），避免「排队成功、
+                // 实际未执行」却死锁 7 秒。
                 val ok = dispatchSwipeGesture()
                 if (ok) lastUpSwipeAtMs = now
                 ok
@@ -524,20 +536,88 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
         return dispatchPath(path, GESTURE_DURATION_MS)
     }
 
-    private fun dispatchPath(path: Path, duration: Long): Boolean {
+    /**
+     * 派发手势并记录「真实」结果。
+     *
+     * dispatchGesture() 返回 true 只表示系统接受并排队，不表示手势作用到目标窗口；
+     * 真正结果由 GestureResultCallback 异步给出。以前两个回调都是空的，于是
+     * onCancelled 静默发生，上层却按 true 记成「已执行」并占用 7 秒仲裁时间线。
+     * 这里把 已派发 / 已完成 / 被取消 / 派发被拒 四态落进 Prefs，并在上滑被取消时
+     * 释放该时间线，让下一帧可以重试。
+     *
+     * @param releaseArbiterOnCancel 仅「上滑」传 true；tap / swipeAt 本就不占用该时间线。
+     */
+    private fun dispatchPath(
+        path: Path,
+        duration: Long,
+        releaseArbiterOnCancel: Boolean = false
+    ): Boolean {
         val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        if (releaseArbiterOnCancel) pendingUpSwipeGesture = gesture
         val ok = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 super.onCompleted(gestureDescription)
+                recordGestureResult(GESTURE_STATE_COMPLETED, gesture)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 super.onCancelled(gestureDescription)
+                // 先释放再落盘：recordGestureResult 会清掉 pendingUpSwipeGesture 令牌。
+                if (releaseArbiterOnCancel) releaseUpSwipeArbiter(gesture)
+                recordGestureResult(GESTURE_STATE_CANCELLED, gesture)
             }
         }, handler)
         prefs.lastGestureOk = ok
+        prefs.lastGestureAtMillis = System.currentTimeMillis()
+        prefs.lastGestureState = if (ok) GESTURE_STATE_DISPATCHED else GESTURE_STATE_REJECTED
+        prefs.lastGesturePath = describeGesturePath(path)
+        if (!ok && releaseArbiterOnCancel && pendingUpSwipeGesture === gesture) {
+            // 系统直接拒收，不会有回调；trySwipe 也不会写 lastUpSwipeAtMs，时间线本就空闲。
+            pendingUpSwipeGesture = null
+        }
         return ok
+    }
+
+    /** GestureResultCallback 的唯一落盘入口：把「排队成功」与「真正完成」区分开。 */
+    private fun recordGestureResult(state: String, gesture: GestureDescription) {
+        prefs.lastGestureState = state
+        prefs.lastGestureAtMillis = System.currentTimeMillis()
+        if (state == GESTURE_STATE_COMPLETED) {
+            prefs.gestureCompletedCount = prefs.gestureCompletedCount + 1
+        } else {
+            prefs.gestureCancelledCount = prefs.gestureCancelledCount + 1
+        }
+        if (pendingUpSwipeGesture === gesture) pendingUpSwipeGesture = null
+    }
+
+    /**
+     * 上滑被系统取消时释放跨引擎仲裁时间线。
+     * 回调走 handler（主线程）异步到达时，trySwipe 早已按 dispatchGesture 的 true
+     * 写入 lastUpSwipeAtMs；这里只对「最近一次上滑」回退，避免旧回调误清新时间线。
+     */
+    private fun releaseUpSwipeArbiter(gesture: GestureDescription) {
+        if (ServerConfig.FREE_TEST_BUILD) return
+        synchronized(upSwipeArbiter) {
+            if (pendingUpSwipeGesture === gesture) {
+                lastUpSwipeAtMs = -VisualScanController.SWIPE_COOLDOWN_MS
+                Log.d("AutoScrollArbiter", "上滑手势被系统取消，释放 7 秒仲裁时间线，允许下一帧重试")
+            }
+        }
+    }
+
+    /** 记录本次手势的屏幕起止坐标，供核对轨迹是否被本 App 悬浮窗覆盖。 */
+    private fun describeGesturePath(path: Path): String {
+        return try {
+            val measure = PathMeasure(path, false)
+            val start = FloatArray(2)
+            val end = FloatArray(2)
+            measure.getPosTan(0f, start, null)
+            measure.getPosTan(measure.length, end, null)
+            "(${start[0].toInt()},${start[1].toInt()})->(${end[0].toInt()},${end[1].toInt()})"
+        } catch (e: Exception) {
+            "-"
+        }
     }
 
     /** ScrollEngine 的 swipeAction 实现：统一走 [trySwipe] 仲裁。 */
@@ -555,12 +635,18 @@ class AutoScrollAccessibilityService : AccessibilityService(), GestureSink {
             moveTo(width / 2f, height * 0.75f)
             lineTo(width / 2f, height * 0.25f)
         }
-        return dispatchPath(path, GESTURE_DURATION_MS)
+        return dispatchPath(path, GESTURE_DURATION_MS, releaseArbiterOnCancel = true)
     }
 
     companion object {
         private const val GESTURE_DURATION_MS = 300L
         private const val TAP_DURATION_MS = 60L
+
+        /** 手势执行层状态字面量：与 Prefs 默认值、界面 ④ 行文案保持一致。 */
+        private const val GESTURE_STATE_DISPATCHED = "已派发"
+        private const val GESTURE_STATE_COMPLETED = "已完成"
+        private const val GESTURE_STATE_CANCELLED = "被取消"
+        private const val GESTURE_STATE_REJECTED = "派发被拒"
 
         /** onInterrupt 后延迟自愈的等待时间：给系统重建无障碍连接留出窗口。 */
         private const val INTERRUPT_RESTART_DELAY_MS = 1500L

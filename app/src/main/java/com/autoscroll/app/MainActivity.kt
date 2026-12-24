@@ -2369,7 +2369,20 @@ class MainActivity : Activity() {
                 livePackageText?.text = "① 前台：$fg ｜ 无障碍：${if (connected) "已连接" else "未连接（去开服务）"}"
                 liveLowerText?.text = "② 读到文字 ${prefs.lastEventTextCount} 条 ｜ 下半区 ${prefs.lastLowerTextCount} 条 ｜ 窗口 ${prefs.lastEventWindowCount} 个"
                 liveJudgeText?.text = "③ 本次判定：${prefs.lastJudgeText}"
-                liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ 手势派发：${if (prefs.lastGestureOk) "成功" else "未成功"}"
+                // 手势执行层四态：dispatchGesture 的 true 只是「排队成功」，必须与
+                // GestureResultCallback 的「已完成 / 被取消」区分，否则屏幕没动却显示成功。
+                val gAgo = if (prefs.lastGestureAtMillis == 0L) "尚无"
+                else "${(System.currentTimeMillis() - prefs.lastGestureAtMillis) / 1000L} 秒前"
+                val gState = when (prefs.lastGestureState) {
+                    "已完成" -> "已完成（系统确认）"
+                    "被取消" -> "被取消（系统未执行，不算滑动成功）"
+                    "已派发" -> "已派发（等待系统回调）"
+                    "派发被拒" -> "派发被拒"
+                    else -> "尚未派发"
+                }
+                liveGestureText?.text = "④ 最近一次滑动：${prefs.lastScrollReason} ｜ " +
+                    "手势：$gState（$gAgo）｜ 完成 ${prefs.gestureCompletedCount} / 取消 ${prefs.gestureCancelledCount} ｜ " +
+                    "轨迹 ${prefs.lastGesturePath} ｜ 派发返回值：${if (prefs.lastGestureOk) "true（仅代表排队）" else "false"}"
                 liveSwitchText?.text = "⑤ 总开关：${if (prefs.masterEnabled) "开" else "关"} ｜ 暂停：${if (prefs.paused) "是（去权限卡点继续滑动）" else "否"} ｜ 生效：${prefs.lastActiveProfile.ifEmpty { "-" }}"
                 val vAgo = if (prefs.lastVisualAtMillis == 0L) "尚未"
                 else "${(System.currentTimeMillis() - prefs.lastVisualAtMillis) / 1000L} 秒前"

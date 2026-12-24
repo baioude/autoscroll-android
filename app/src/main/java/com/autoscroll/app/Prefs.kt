@@ -210,10 +210,35 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_LAST_JUDGE_TEXT, "尚未判定") ?: "尚未判定"
         set(value) = sp.edit().putString(KEY_LAST_JUDGE_TEXT, value).apply()
 
-    /** 免费测试版诊断：最近一次手势派发是否成功。 */
+    /** 免费测试版诊断：最近一次手势派发是否成功。仅代表系统接受并排队，不代表手势完成。 */
     var lastGestureOk: Boolean
         get() = sp.getBoolean(KEY_LAST_GESTURE_OK, false)
         set(value) = sp.edit().putBoolean(KEY_LAST_GESTURE_OK, value).apply()
+
+    /** 手势执行层诊断：最近一次手势的真实状态（尚未派发/已派发/已完成/被取消/派发被拒）。 */
+    var lastGestureState: String
+        get() = sp.getString(KEY_LAST_GESTURE_STATE, "尚未派发") ?: "尚未派发"
+        set(value) = sp.edit().putString(KEY_LAST_GESTURE_STATE, value).apply()
+
+    /** 手势执行层诊断：最近一次状态落盘时间（墙钟），供界面显示「N 秒前」。 */
+    var lastGestureAtMillis: Long
+        get() = sp.getLong(KEY_LAST_GESTURE_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_GESTURE_AT, value).apply()
+
+    /** 手势执行层诊断：GestureResultCallback.onCompleted 累计次数。 */
+    var gestureCompletedCount: Int
+        get() = sp.getInt(KEY_GESTURE_COMPLETED_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_GESTURE_COMPLETED_COUNT, value).apply()
+
+    /** 手势执行层诊断：GestureResultCallback.onCancelled 累计次数。 */
+    var gestureCancelledCount: Int
+        get() = sp.getInt(KEY_GESTURE_CANCELLED_COUNT, 0)
+        set(value) = sp.edit().putInt(KEY_GESTURE_CANCELLED_COUNT, value).apply()
+
+    /** 手势执行层诊断：最近一次手势的屏幕起止坐标，供核对轨迹是否被本 App 悬浮窗覆盖。 */
+    var lastGesturePath: String
+        get() = sp.getString(KEY_LAST_GESTURE_PATH, "-") ?: "-"
+        set(value) = sp.edit().putString(KEY_LAST_GESTURE_PATH, value).apply()
 
     /* ---------- 后台保活 / 自启动（1.8.1-code） ---------- */
 
@@ -615,6 +640,11 @@ class Prefs(context: Context) {
         private const val KEY_LAST_LOWER_SAMPLE = "last_lower_sample"
         private const val KEY_LAST_JUDGE_TEXT = "last_judge_text"
         private const val KEY_LAST_GESTURE_OK = "last_gesture_ok"
+        private const val KEY_LAST_GESTURE_STATE = "last_gesture_state"
+        private const val KEY_LAST_GESTURE_AT = "last_gesture_at"
+        private const val KEY_GESTURE_COMPLETED_COUNT = "gesture_completed_count"
+        private const val KEY_GESTURE_CANCELLED_COUNT = "gesture_cancelled_count"
+        private const val KEY_LAST_GESTURE_PATH = "last_gesture_path"
         private const val KEY_KEEP_ALIVE_ARMED = "keep_alive_armed"
         private const val KEY_LAST_ACCESSIBILITY_LISTED = "last_accessibility_listed"
         private const val KEY_LAST_ACCESSIBILITY_LOST_AT = "last_accessibility_lost_at"

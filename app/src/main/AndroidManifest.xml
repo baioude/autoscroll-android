@@ -17,6 +17,7 @@
          接收器 exported=true 才会收到系统发出的 BOOT_COMPLETED 跨应用广播；
          仅在用户在 App 内显式开启「开机后恢复后台保活」时做轻量登记。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- targetSdk 33 包可见性：唤起支付宝 App 与跳转厂商自启动管理页前需显式声明。
          缺了这 5 个厂商包名会让 MainActivity.openBackgroundWhitelistSettings() 的

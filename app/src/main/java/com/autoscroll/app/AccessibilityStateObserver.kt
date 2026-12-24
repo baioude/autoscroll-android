@@ -5,9 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
@@ -18,23 +20,26 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 
 /**
- * 只读的系统无障碍状态监听器。
+ * 系统无障碍状态监听器：**默认只读**，仅在可选条件下追加写回。
  *
- * 参考 WuDi-ZhanShen/AccessibilityManager 的「事件驱动、不轮询、不主动唤醒」思路，
- * 但只移植不需要特殊权限的那一半：
+ * 参考 WuDi-ZhanShen/AccessibilityManager 的「事件驱动、不轮询、不主动唤醒」思路。
+ * 读 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES 与注册 ContentObserver
+ * 都是公开能力，不需要 WRITE_SECURE_SETTINGS。
  *
- * - 读 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES 与注册 ContentObserver
- *   都是公开能力，**不需要 WRITE_SECURE_SETTINGS**（该权限为 signature|privileged，
- *   普通 APK 运行时申请不到，需 adb pm grant / Shizuku / root，故本项目不引入）。
- * - 因此这里**不会也不尝试把服务名写回系统设置**；检测到自己的无障碍服务被
- *   系统从启用列表移除时，只做三件事：记录诊断、发一条可点击的常驻通知、
- *   触发既有的 ensureScanRunning()（服务若已被解绑则静默忽略）。
- * - 用户点通知进入系统无障碍设置页手动重新开启，开关回来时 ContentObserver
- *   再次触发，自动撤销通知并尝试恢复识别循环。
+ * - 默认路径（未授权，或用户没开「无障碍自动守护」开关）：检测到自己的服务被
+ *   系统从启用列表移除时，只记录诊断、发一条可点击的常驻通知、并在开关恢复时
+ *   触发既有的 ensureScanRunning()；用户点通知进系统设置页手动重新开启。
+ *   这一路径与引入可选守护之前逐字一致，不写回任何系统设置。
+ * - 可选自动守护：WRITE_SECURE_SETTINGS 是 signature|privileged 权限，普通 APK
+ *   **运行时申请不到**，必须由外部一次性授予（adb pm grant / Shizuku）。本项目
+ *   不调用 requestPermissions、不会弹权限框。仅当 checkCallingOrSelfPermission
+ *   返回 GRANTED 且 prefs.keepAliveAutoGuard 为 true 时，才把本服务扁平名**追加**
+ *   到 ENABLED_ACCESSIBILITY_SERVICES（绝不替换、删除或改写已有条目），并做限流；
+ *   任一条件不满足就完全降级回上面的默认只读路径。
  *
  * 由 ForegroundController（前台服务，START_STICKY）持有：进程存活期间持续监听，
  * 进程被系统重建后 onCreate 会做一次立即检查，等价于原项目 doDaemon() 的首帧检查。
- * 不新增服务、不新增进程、不轮询、不申请任何权限，也不触碰识别链路与三层自愈。
+ * 不新增服务、不新增进程、不轮询，也不触碰识别链路与三层自愈。
  */
 class AccessibilityStateObserver(context: Context) {
 
@@ -65,6 +70,9 @@ class AccessibilityStateObserver(context: Context) {
     /** 上一次检查结论，用于去重，避免设置项抖动时反复弹通知。 */
     @Volatile
     private var lastListed: Boolean? = null
+
+    /** 连续写回失败次数（进程内计数），达到上限后暂停写回，避免与系统设置反复互相触发。 */
+    private var consecutiveAutoRestoreFailures = 0
 
     fun start() {
         if (registered) {
@@ -117,10 +125,15 @@ class AccessibilityStateObserver(context: Context) {
         prefs.lastAccessibilityListed = healthy
         prefs.lastAccessibilityCheckAtMillis = System.currentTimeMillis()
         if (!healthy) {
-            if (changed || prefs.lastAccessibilityLostAtMillis == 0L) {
+            // alertDue 与原来的 showAlert 判据完全等价，未授权时行为逐字不变。
+            val alertDue = changed || prefs.lastAccessibilityLostAtMillis == 0L
+            if (alertDue) {
                 prefs.lastAccessibilityLostAtMillis = System.currentTimeMillis()
-                showAlert()
             }
+            // 可选自动守护：写诊断之后、showAlert 之前；不满足授权 + 开关条件时
+            // 内部直接返回，不写系统设置、不改变原有通知与一键恢复行为。
+            tryAutoRestore()
+            if (alertDue) showAlert()
             return
         }
         cancelAlert()
@@ -160,8 +173,102 @@ class AccessibilityStateObserver(context: Context) {
         return manager?.isInteractive ?: true
     }
 
+    /**
+     * WRITE_SECURE_SETTINGS 是 signature|privileged 权限，普通 APK 运行时申请不到，
+     * 只能由外部一次性授予。这里只做只读探测：绝不调用 requestPermissions，
+     * 因此普通安装既不会失败也不会弹权限框。
+     */
+    private fun canWriteSecureSettings(): Boolean =
+        appContext.checkCallingOrSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 可选自动守护的唯一入口：仅在「已授权 + 用户开启 App 内开关」时追加写回。
+     *
+     * 只追加本服务的扁平名，绝不整体替换、绝不删除或改写任何已有条目；写回会再次
+     * 触发 ContentObserver，故用 lastAutoRestoreAtMillis 做 3 秒最小间隔限流，
+     * 连续失败达 3 次后暂停。任一条件不满足即返回 false 并完全降级回只读通知链路。
+     */
+    private fun tryAutoRestore(): Boolean {
+        if (!prefs.keepAliveAutoGuard) {
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_OFF
+            return false
+        }
+        if (!canWriteSecureSettings()) {
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_NO_PERMISSION
+            return false
+        }
+        if (consecutiveAutoRestoreFailures >= MAX_AUTO_RESTORE_FAILURES) {
+            // 只更新结果文案，不刷时间基准、不计失败、不刷成功计数。
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_THROTTLED
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val last = prefs.lastAutoRestoreAtMillis
+        if (last > 0L && now - last < AUTO_RESTORE_MIN_INTERVAL_MS) {
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_THROTTLED
+            return false
+        }
+        val resolver = appContext.contentResolver
+        val flat = try {
+            ComponentName(appContext, AutoScrollAccessibilityService::class.java).flattenToString()
+        } catch (e: Throwable) {
+            return false
+        }
+        val current = try {
+            Settings.Secure.getString(
+                resolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+        } catch (e: Throwable) {
+            consecutiveAutoRestoreFailures++
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
+            return false
+        }
+        // 已存在就不写：沿用 isServiceListed() 的包名前缀 + 类名兼容口径。
+        if (isServiceListed(appContext) || current.contains(flat)) return true
+        // 明显损坏的原值（异常长 / 含换行控制符）一律不动系统设置。
+        if (current.length > MAX_SECURE_VALUE_LENGTH ||
+            current.contains('\n') || current.contains('\r')
+        ) {
+            consecutiveAutoRestoreFailures++
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
+            return false
+        }
+        val next = if (current.isEmpty()) flat else "$current:$flat"
+        // 限流基准在真正尝试前落盘：写回触发的 ContentObserver 会立刻再进来一次。
+        prefs.lastAutoRestoreAtMillis = now
+        return try {
+            val written = Settings.Secure.putString(
+                resolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                next
+            )
+            if (written) {
+                consecutiveAutoRestoreFailures = 0
+                prefs.autoRestoreCount = prefs.autoRestoreCount + 1
+                prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_OK
+                true
+            } else {
+                consecutiveAutoRestoreFailures++
+                prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
+                false
+            }
+        } catch (e: Throwable) {
+            consecutiveAutoRestoreFailures++
+            prefs.lastAutoRestoreResult = AUTO_RESTORE_RESULT_FAILED
+            false
+        }
+    }
+
     /** 检测到被移除时的可点击常驻通知：只引导，不替用户改系统设置。 */
     private fun showAlert() {
+        // 成功写回后先给系统重新绑定留出窗口，不立即弹恢复通知；
+        // 超时仍不 healthy 就照常弹，保证用户一定看得到手动引导。
+        if (prefs.keepAliveAutoGuard && canWriteSecureSettings() &&
+            prefs.lastAutoRestoreResult == AUTO_RESTORE_RESULT_OK &&
+            System.currentTimeMillis() - prefs.lastAutoRestoreAtMillis < AUTO_RESTORE_ALERT_GRACE_MS
+        ) return
         val manager = notificationManager ?: return
         createChannelIfNeeded(manager)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -230,6 +337,21 @@ class AccessibilityStateObserver(context: Context) {
          * 也不代表对外宣称的固定恢复时间。
          */
         private const val STALE_SCAN_GAP_MS = 30_000L
+
+        /** 可选自动守护的最小写回间隔：写回本身会再次触发 ContentObserver。 */
+        private const val AUTO_RESTORE_MIN_INTERVAL_MS = 3000L
+        /** 成功写回后不立即弹恢复通知的窗口；超时仍不 healthy 就照常弹。 */
+        private const val AUTO_RESTORE_ALERT_GRACE_MS = 10_000L
+        /** 连续写回失败上限，达到后暂停写回并降级回只读通知链路。 */
+        private const val MAX_AUTO_RESTORE_FAILURES = 3
+        /** ENABLED_ACCESSIBILITY_SERVICES 正常取值很短，超长视为异常，不追加。 */
+        private const val MAX_SECURE_VALUE_LENGTH = 4096
+
+        private const val AUTO_RESTORE_RESULT_OK = "成功"
+        private const val AUTO_RESTORE_RESULT_NO_PERMISSION = "未授权"
+        private const val AUTO_RESTORE_RESULT_OFF = "未开启开关"
+        private const val AUTO_RESTORE_RESULT_FAILED = "写回失败"
+        private const val AUTO_RESTORE_RESULT_THROTTLED = "限流跳过"
 
         /**
          * 界面与监听共用的唯一口径。项目历史教训：部分 ROM 不写或改写

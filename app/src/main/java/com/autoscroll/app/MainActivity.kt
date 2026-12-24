@@ -2207,6 +2207,22 @@ class MainActivity : Activity() {
                 "「开机广播未动作」有值说明广播到了，只是 App 内开关没开。"
             textSize = 11f
         }, matchWrap())
+        val autoGuardGranted =
+            checkCallingOrSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
+                PackageManager.PERMISSION_GRANTED
+        val autoGuardState = if (!prefs.keepAliveAutoGuard) {
+            "未开启"
+        } else if (!autoGuardGranted) {
+            "已开启但权限未授予"
+        } else {
+            val ago = if (prefs.lastAutoRestoreAtMillis <= 0L) "尚无写回"
+            else "${(System.currentTimeMillis() - prefs.lastAutoRestoreAtMillis) / 1000L} 秒前"
+            "已开启且已授权（已自动修复 ${prefs.autoRestoreCount} 次，最近 $ago）"
+        }
+        card.addView(TextView(this).apply {
+            text = "自动守护：$autoGuardState ｜ 最近结果：${prefs.lastAutoRestoreResult}"
+            textSize = 11f
+        }, matchWrap())
 
         val keepAliveSwitch = Switch(this).apply {
             text = "开机后恢复后台保活（App 内开关）"
@@ -2227,6 +2243,40 @@ class MainActivity : Activity() {
             }
         }
         card.addView(keepAliveSwitch, matchWrap())
+
+        val autoGuardSwitch = Switch(this).apply {
+            text = "无障碍自动守护（可选，需一次性授权 WRITE_SECURE_SETTINGS）"
+            isChecked = prefs.keepAliveAutoGuard
+        }
+        autoGuardSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.keepAliveAutoGuard = checked
+            Toast.makeText(
+                this@MainActivity,
+                if (checked) "已开启自动守护开关；还需一次性 adb / Shizuku 授权才会写回，未授权时仍走原来的手动恢复引导"
+                else "已关闭自动守护：恢复为只读监听 + 一键恢复引导",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        card.addView(autoGuardSwitch, matchWrap())
+
+        card.addView(TextView(this).apply {
+            text = "「无障碍自动守护」是可选增强：只有「App 内开关打开」+「系统已授予写入安全设置权限」" +
+                "同时满足，才会在检测到本 App 无障碍服务被移除时把服务名追加写回系统启用列表" +
+                "（只追加，不改任何已有条目）；权限是系统签名级，App 自己申请不到，也不会弹权限框，" +
+                "需要你用下面任一种方式一次性授予：\n" +
+                "① 电脑 + 数据线（需开启 USB 调试），在电脑命令行执行下面这行（长按可复制）：\n" +
+                "② 免电脑：安装 Shizuku（github.com/RikkaApps/Shizuku/releases），用无线调试启动后" +
+                "由其代跑同一条 pm grant 命令。\n" +
+                "授权一次永久有效，重启与更新 App 不掉，Shizuku 不用常开；不做授权时行为与 1.9.3-code " +
+                "完全一致，仍由只读监听发通知引导你手动重新开启。写回有 3 秒最小间隔与连续失败上限，" +
+                "成功写回后先给系统重新绑定留窗口，超时仍不恢复就照常弹通知。"
+            textSize = 11f
+        }, matchWrap())
+        card.addView(TextView(this).apply {
+            text = "adb shell pm grant com.autoscroll.app android.permission.WRITE_SECURE_SETTINGS"
+            textSize = 11f
+            setTextIsSelectable(true)
+        }, matchWrap())
 
         val accessibilityButton = Button(this).apply { text = "打开无障碍设置（服务被关闭时点这里）" }
         accessibilityButton.setOnClickListener {
@@ -2337,7 +2387,7 @@ class MainActivity : Activity() {
         }, matchWrap())
 
         card.addView(TextView(this).apply {
-            text = "版本 1.9.3-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 手势四态诊断 · 定时兜底 · 后台保活引导）"
+            text = "版本 1.9.4-code（激活码版 · 支付宝购买会员 · 会员服务商品页与支付确认页 · 方向自适应 ROI · 截屏图像识别 · 实时诊断 · 手势四态诊断 · 可选无障碍自动守护 · 定时兜底 · 后台保活引导）"
             textSize = 11f
         }, matchWrap())
 
